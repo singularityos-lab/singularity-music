@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 using Singularity.MediaSources;
 
@@ -310,7 +310,7 @@ namespace Singularity.Apps.Music {
         private static string color_icon (string name) {
             string base_name = name.has_suffix ("-symbolic") ? name.substring (0, name.length - 9) : name;
             var display = Gdk.Display.get_default ();
-            if (display != null && Gtk.IconTheme.get_for_display (display).has_icon (base_name)) return base_name;
+            if (display != null && Sit.IconTheme.get_for_display (display).has_icon (base_name)) return base_name;
             return "folder-music";
         }
 

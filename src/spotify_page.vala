@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 using Singularity.MediaSources;
 
@@ -142,7 +142,7 @@ namespace Singularity.Apps.Music {
             _app_open = new Button.with_label ("");
             _app_open.valign = Align.CENTER;
             _app_open.clicked.connect (() => {
-                if (SpotifyBridge.app_info () != null || _bridge.running) _bridge.raise_or_launch (get_root () as Gtk.Window);
+                if (SpotifyBridge.app_info () != null || _bridge.running) _bridge.raise_or_launch (get_root () as Sit.Window);
                 else open_uri (DOWNLOAD_URL);
             });
             _app_row.add_suffix (_app_open);

@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Gdk;
 
 namespace Singularity.Apps.Music {
@@ -11,11 +11,11 @@ namespace Singularity.Apps.Music {
      * as an accent, and wires the transport signals.
      */
     [GtkTemplate(ui = "/dev/sinty/music/ui/now_playing.ui")]
-    public class NowPlayingPage : Gtk.Box {
+    public class NowPlayingPage : Sit.Box {
 
         // ── Background / accent ───────────────────────────────────────────
         private Gdk.Texture?        _bg_texture   = null;
-        private Gtk.CssProvider?    _css_provider = null;
+        private Sit.CssProvider?    _css_provider = null;
 
         [GtkChild (name = "content_box")] unowned Box _content_box;
 
@@ -57,14 +57,14 @@ namespace Singularity.Apps.Music {
         // ── Constructor ──────────────────────────────────────────────────
 
         public NowPlayingPage () {
-            Object (orientation: Gtk.Orientation.VERTICAL, spacing: 0);
-            overflow  = Gtk.Overflow.HIDDEN;
+            Object (orientation: Sit.Orientation.VERTICAL, spacing: 0);
+            overflow  = Sit.Overflow.HIDDEN;
             hexpand   = true;
             vexpand   = true;
             add_css_class ("music-now-playing");
             append (_content_box);
 
-            // Cover-art stack pages (Gtk.Stack named children built here).
+            // Cover-art stack pages (Sit.Stack named children built here).
             var fallback = new Image.from_icon_name ("audio-x-generic");
             fallback.pixel_size = 96;
             fallback.valign     = Align.CENTER;
@@ -185,7 +185,7 @@ namespace Singularity.Apps.Music {
             queue_draw ();
         }
 
-        protected override void snapshot (Gtk.Snapshot snap) {
+        protected override void snapshot (Sit.Snapshot snap) {
             if (_bg_texture != null) {
                 float w = (float) get_width ();
                 float h = (float) get_height ();
@@ -304,7 +304,7 @@ namespace Singularity.Apps.Music {
                 }
             """.printf (hex, hex, hex, hex);
 
-            var prov = new Gtk.CssProvider ();
+            var prov = new Sit.CssProvider ();
             prov.load_from_string (css);
 
             if (_css_provider != null)
@@ -312,7 +312,7 @@ namespace Singularity.Apps.Music {
 
             _css_provider = prov;
             get_style_context ().add_provider (_css_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_USER + 10);
+                Sit.STYLE_PROVIDER_PRIORITY_USER + 10);
         }
 
         // ── Colour math helpers ───────────────────────────────────────────
