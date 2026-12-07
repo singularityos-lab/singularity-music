@@ -1510,6 +1510,18 @@ namespace Singularity.Apps.Music {
                         warning ("together: %s", e.message);
                     }
                 });
+            }, () => {
+                t.session.create_link.begin (_together_view_only, (obj, res) => {
+                    try {
+                        Singularity.Collab.Client.show_link (_share_btn, t.session.create_link.end (res));
+                        if (_together == null) {
+                            _together_pending = null;
+                            attach_together (t);
+                        }
+                    } catch (Error e) {
+                        warning ("together: %s", e.message);
+                    }
+                });
             });
         }
 
