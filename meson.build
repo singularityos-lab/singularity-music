@@ -40,6 +40,7 @@ sources = files(
   'src/main.vala',
   'src/agent_intents.vala',
   'src/music_window.vala',
+  'src/collab_bus.vala',
   'src/now_playing_page.vala',
   'src/mpris_exporter.vala',
   'src/mini_player.vala',
@@ -91,6 +92,10 @@ configure_file(
   configuration: service_conf,
   install: true,
   install_dir: get_option('datadir') / 'dbus-1' / 'services'
+)
+
+install_data('data/capabilities/dev.sinty.Collab.Music1.ini',
+  install_dir: get_option('datadir') / 'singularity' / 'capabilities'
 )
 
 install_data('data/dev.sinty.music.desktop',

@@ -39,6 +39,13 @@ namespace Singularity.Apps.Music {
         private Singularity.Widgets.DetailPane _lyrics_pane;
         private Button _mini_btn;
         private Button _share_btn;
+        private Label _together_label;
+        private Singularity.Collab.PlayTogether? _together = null;
+        private Singularity.Collab.PlayTogether? _together_pending = null;
+        private bool _together_view_only = false;
+        private uint _together_tick = 0;
+        private int _together_serial = 0;
+        private string _together_uri = "";
         private Button _back_btn;
         private Button _lyrics_btn;
         private Singularity.Widgets.WelcomePage _welcome;
@@ -91,9 +98,9 @@ namespace Singularity.Apps.Music {
             _mpris.player_obj.stop_requested.connect (() => ((GLib.ActionGroup) this).activate_action ("stop", null));
             _mpris.player_obj.seek_requested.connect ((offset) => {
                 int64 pos = _player.get_position () + offset * 1000;
-                _player.seek (int64.max (0, pos));
+                _seek (int64.max (0, pos));
             });
-            _mpris.player_obj.position_requested.connect ((pos) => _player.seek (int64.max (0, pos * 1000)));
+            _mpris.player_obj.position_requested.connect ((pos) => _seek (int64.max (0, pos * 1000)));
 
             _host = new AppMediaHost ("dev.sinty.music", MediaKind.AUDIO, "Singularity-Music/0.1 ( https://github.com/singularityos-lab )");
             _host.attach_window (this);
@@ -350,7 +357,7 @@ namespace Singularity.Apps.Music {
             var stop = new SimpleAction ("stop", null);
             stop.activate.connect (() => {
                 _player.pause ();
-                _player.seek (0);
+                _seek (0);
                 _update_position (0, _player.get_duration ());
                 _set_playing_ui (false);
             });
@@ -449,7 +456,7 @@ namespace Singularity.Apps.Music {
             int64 pos = _player.get_position () + (int64) seconds * 1000000000;
             if (pos < 0) pos = 0;
             if (dur > 0 && pos > dur) pos = dur;
-            _player.seek (pos);
+            _seek (pos);
             _update_position (pos, dur);
         }
 
@@ -520,7 +527,7 @@ namespace Singularity.Apps.Music {
             _transport.next_clicked.connect (() => _go_next ());
             _transport.seek_requested.connect ((frac) => {
                 int64 dur = _player.get_duration ();
-                if (dur > 0) _player.seek ((int64) (frac * dur));
+                if (dur > 0) _seek ((int64) (frac * dur));
             });
             _transport.open_player.connect (() => {
                 if (_current () != null) _show_player ();
@@ -542,7 +549,7 @@ namespace Singularity.Apps.Music {
             _now_playing.repeat_clicked.connect (_cycle_repeat);
             _now_playing.seek_requested.connect ((frac) => {
                 int64 dur = _player.get_duration ();
-                if (dur > 0) _player.seek ((int64)(frac * dur));
+                if (dur > 0) _seek ((int64)(frac * dur));
             });
             _now_playing.volume_changed.connect ((v) => {
                 if (_isolated_active () && _pipe != null) _pipe.set_volume (v);
@@ -560,7 +567,13 @@ namespace Singularity.Apps.Music {
             _back_btn = add_bubble_icon ("go-previous-symbolic", _("Library (Ctrl+1)"), () => _show_browse ());
             _lyrics_btn = add_bubble_icon ("format-justify-left-symbolic", _("Lyrics (Ctrl+Y)"), () => _toggle_lyrics ());
             _mini_btn = add_bubble_icon ("go-down-symbolic", _("Mini Player"), () => _toggle_mini_player ());
-            _share_btn = add_bubble_icon ("singularity-share-symbolic", _("Share"), () => ((GLib.ActionGroup) this).activate_action ("share", null));
+            _share_btn = add_bubble_icon ("singularity-share-symbolic", _("Share"), () => _show_share_menu ());
+            _together_label = add_bubble_label ("");
+            _together_label.tooltip_text = _("People Listening");
+            var together_click = new GestureClick ();
+            together_click.released.connect (() => _show_people_menu ());
+            _together_label.add_controller (together_click);
+            _together_label.visible = false;
 
             _root_stack.visible_child_name = "browse";
             _root_stack.notify["visible-child-name"].connect (() => _sync_chrome ());
@@ -764,6 +777,7 @@ namespace Singularity.Apps.Music {
             backend.playing_changed.connect ((playing) => {
                 if (backend != _player) return;
                 _set_playing_ui (playing);
+                _report_together (_player.get_position ());
             });
             backend.metadata_ready.connect ((title, artist, album, dur, cover) => {
                 if (backend != _player || backend == _isolated) return;
@@ -994,6 +1008,7 @@ namespace Singularity.Apps.Music {
 
         private void _after_start (TrackInfo track) {
             _set_playing_ui (true);
+            _share_track_together (track);
             _select_current_row ();
             if (_mini != null) {
                 _mini.update_track (track);
@@ -1182,7 +1197,7 @@ namespace Singularity.Apps.Music {
                     _mini.next_clicked.connect (() => _go_next ());
                     _mini.seek_requested.connect ((frac) => {
                         int64 dur = _player.get_duration ();
-                        if (dur > 0) _player.seek ((int64)(frac * dur));
+                        if (dur > 0) _seek ((int64)(frac * dur));
                     });
                     _mini.expand_clicked.connect (() => {
                         _mini_mode = false;
@@ -1406,7 +1421,7 @@ namespace Singularity.Apps.Music {
         public void seek_to (int64 pos_ns) {
             int64 dur = _player.get_duration ();
             if (dur > 0) pos_ns = int64.min (pos_ns, dur);
-            _player.seek (int64.max (0, pos_ns));
+            _seek (int64.max (0, pos_ns));
         }
 
         public void set_shuffle (bool on) {
@@ -1435,6 +1450,192 @@ namespace Singularity.Apps.Music {
             _playlist.add_uris (uris);
             if (start && _playlist.count > first) _play_track (_playlist.play_index (first));
             _update_welcome ();
+        }
+
+        private void _seek (int64 pos) {
+            _player.seek (pos);
+            _report_together (pos);
+        }
+
+        private void _show_share_menu () {
+            var menu = bubble_context_menu (_share_btn);
+            menu.add_item (_("Share…"), "singularity-share-symbolic", () => ((GLib.ActionGroup) this).activate_action ("share", null));
+            if (_together != null) {
+                if (_together.hosting) menu.add_item (_("Invite More People…"), "system-users-symbolic", () => _invite_together ());
+                menu.add_item (_("Stop Listening Together"), "process-stop-symbolic", () => _stop_together ());
+            } else if (_shareable_uri (_current ()) != null && _player == _local) {
+                menu.add_item (_("Listen Together…"), "system-users-symbolic", () => _start_together (false));
+                menu.add_item (_("Listen Together to Hear Only…"), "system-users-symbolic", () => _start_together (true));
+            }
+            menu.popup ();
+        }
+
+        private static string? _shareable_uri (TrackInfo? track) {
+            if (track == null) return null;
+            if (track.uri.has_prefix ("file://")) return track.uri;
+            if (track.source_id == "" && Singularity.Collab.PlayTogether.is_remote_uri (track.uri)) return track.uri;
+            return null;
+        }
+
+        private void _start_together (bool hear_only) {
+            var track = _current ();
+            string? uri = _shareable_uri (track);
+            if (uri == null) return;
+            var t = new Singularity.Collab.PlayTogether ("Music", track.title, true);
+            try {
+                t.set_media (uri, track.title);
+            } catch (Error e) {
+                _toast (e.message);
+                return;
+            }
+            _together_uri = uri;
+            t.report (_player.is_playing, _player.get_position () / 1000000);
+            _together_pending = t;
+            _together_view_only = hear_only;
+            _invite_together ();
+        }
+
+        private void _invite_together () {
+            var t = _together ?? _together_pending;
+            if (t == null) return;
+            Singularity.Collab.Client.pick (_share_btn, true, (person) => {
+                t.session.share_with.begin (person, _together_view_only, (obj, res) => {
+                    try {
+                        t.session.share_with.end (res);
+                        if (_together == null) {
+                            _together_pending = null;
+                            attach_together (t);
+                        }
+                    } catch (Error e) {
+                        warning ("together: %s", e.message);
+                    }
+                });
+            });
+        }
+
+        public void attach_together (Singularity.Collab.PlayTogether t) {
+            _stop_together ();
+            _together = t;
+            t.session.person_joined.connect (() => _update_together_label ());
+            t.session.person_left.connect (() => _update_together_label ());
+            t.remote_state.connect (() => {
+                if (_together == t) _apply_shared ();
+            });
+            t.media_changed.connect (() => {
+                if (_together == t && !t.hosting) _load_shared_track ();
+            });
+            t.ended.connect (() => {
+                if (_together == t) _drop_together ();
+            });
+            _together_tick = Timeout.add_seconds (5, () => {
+                _apply_shared ();
+                return Source.CONTINUE;
+            });
+            _update_together_label ();
+            if (!t.hosting) _load_shared_track ();
+        }
+
+        private void _share_track_together (TrackInfo track) {
+            if (_together == null || !_together.hosting) return;
+            string? uri = _shareable_uri (track);
+            if (uri == null || uri == _together_uri) return;
+            try {
+                _together.set_media (uri, track.title);
+                _together_uri = uri;
+                _together.report (true, 0);
+            } catch (Error e) {
+                warning ("together: %s", e.message);
+            }
+        }
+
+        private void _load_shared_track () {
+            var t = _together;
+            if (t == null || !t.has_media) return;
+            int serial = ++_together_serial;
+            _together_label.label = _("Getting the Song…");
+            _together_label.visible = true;
+            t.fetch_media.begin (null, (obj, res) => {
+                if (_together != t || serial != _together_serial) return;
+                try {
+                    string uri = t.fetch_media.end (res);
+                    bool playing;
+                    int64 position;
+                    double rate;
+                    t.current (out playing, out position, out rate);
+                    _player.pause ();
+                    _playlist.clear ();
+                    _playlist.add_uris ({ uri });
+                    var track = _playlist.get_track (0);
+                    if (track != null) {
+                        track.title = t.media_title;
+                        _cue_track = track;
+                        _cue_pending = true;
+                        _cue_position = position * 1000000;
+                        _cue_play = playing;
+                        _play_track (_playlist.play_index (0));
+                    }
+                    _update_welcome ();
+                } catch (Error e) {
+                    _toast (e.message);
+                }
+                _update_together_label ();
+            });
+        }
+
+        private void _apply_shared () {
+            var t = _together;
+            if (t == null || _player != _local || _cue_pending || _player.get_duration () <= 0) return;
+            bool playing;
+            int64 position;
+            double rate;
+            if (!t.current (out playing, out position, out rate)) return;
+            if (Singularity.Collab.PlayTogether.needs_seek (_player.get_position () / 1000000, position)) {
+                _player.seek (position * 1000000);
+                _update_position (position * 1000000, _player.get_duration ());
+            }
+            if (playing == _player.is_playing) return;
+            if (playing) _player.play ();
+            else _player.pause ();
+        }
+
+        private void _report_together (int64 pos) {
+            if (_together == null || _player != _local || _cue_pending) return;
+            _together.report (_player.is_playing, pos / 1000000);
+        }
+
+        private void _drop_together () {
+            if (_together_tick != 0) Source.remove (_together_tick);
+            _together_tick = 0;
+            _together = null;
+            _together_uri = "";
+            _together_label.visible = false;
+        }
+
+        private void _stop_together () {
+            if (_together == null) return;
+            var t = _together;
+            _drop_together ();
+            t.stop.begin ();
+        }
+
+        private void _update_together_label () {
+            if (_together == null) {
+                _together_label.visible = false;
+                return;
+            }
+            var names = _together.session.people;
+            if (names.size == 0) _together_label.label = _together.hosting ? _("Waiting for People") : _("Listening Together");
+            else if (names.size == 1) _together_label.label = _("With %s").printf (names[0]);
+            else _together_label.label = _("With %s and %d More").printf (names[0], names.size - 1);
+            _together_label.visible = true;
+        }
+
+        private void _show_people_menu () {
+            if (_together == null) return;
+            var menu = bubble_context_menu (_together_label);
+            if (_together.hosting) menu.add_item (_("Invite More People…"), "system-users-symbolic", () => _invite_together ());
+            menu.add_item (_("Stop Listening Together"), "process-stop-symbolic", () => _stop_together ());
+            menu.popup ();
         }
 
         public void play_uris (string[] uris) {

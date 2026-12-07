@@ -35,6 +35,26 @@ namespace Singularity.Apps.Music {
 
         public MusicLibrary library { get { return _search.library; } }
 
+        private uint _collab_bus_id = 0;
+
+        public override bool dbus_register (DBusConnection connection, string object_path) throws Error {
+            if (!base.dbus_register (connection, object_path)) return false;
+            _collab_bus_id = connection.register_object ("/dev/sinty/music/Collab", new MusicCollabBus (this));
+            return true;
+        }
+
+        public override void dbus_unregister (DBusConnection connection, string object_path) {
+            if (_collab_bus_id != 0) connection.unregister_object (_collab_bus_id);
+            _collab_bus_id = 0;
+            base.dbus_unregister (connection, object_path);
+        }
+
+        public void join_together (string session, string title, string snapshot, string role, string from) {
+            var t = new Singularity.Collab.PlayTogether ("Music", title, false);
+            t.join (session, snapshot, role, from);
+            ensure_window ().attach_together (t);
+        }
+
         public MusicWindow ensure_window () {
             show_window ();
             return _window;
