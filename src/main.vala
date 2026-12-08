@@ -237,7 +237,7 @@ namespace Singularity.Apps.Music {
 
         public void prepare_move () throws Singularity.Migration.MigrationError {
             if (_window != null && _window.remote_playback) {
-                throw new Singularity.Migration.MigrationError.UNSUPPORTED (_("Music playing on a Spotify device stays on this device"));
+                throw new Singularity.Migration.MigrationError.UNSUPPORTED (_("Spotify plays on the selected device, not here"));
             }
         }
 

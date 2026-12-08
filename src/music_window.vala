@@ -794,7 +794,7 @@ namespace Singularity.Apps.Music {
                 if (backend != _player) return;
                 warning ("music: %s", msg);
                 var t = _current ();
-                if (t != null && t.source_id != "") _toast (_("Could not play %s: %s").printf (t.title, msg));
+                if (t != null && t.source_id != "") _toast (_("Can't play %s: %s").printf (t.title, msg));
             });
         }
 
@@ -1023,7 +1023,7 @@ namespace Singularity.Apps.Music {
             var source = _sources.find (track.source_id);
             var resolver = source as PlaybackResolver;
             if (resolver == null) {
-                _toast (_("%s is no longer available").printf (track.source_id));
+                _toast (_("%s was removed").printf (track.source_id));
                 return;
             }
             try {
@@ -1060,7 +1060,7 @@ namespace Singularity.Apps.Music {
                 }
             } catch (IOError.CANCELLED e) {
             } catch (Error e) {
-                _toast (_("Could not play %s: %s").printf (track.title, e.message));
+                _toast (_("Can't play %s: %s").printf (track.title, e.message));
                 _set_playing_ui (false);
             }
         }

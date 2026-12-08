@@ -110,7 +110,7 @@ namespace Singularity.Apps.Music {
 
         private MediaPage empty_library () {
             var page = new MediaPage (_("Library"));
-            page.notice = _("Songs in %s appear here.").printf (library.root_folder ());
+            page.notice = _("No songs in %s.").printf (library.root_folder ());
             page.action_label = _("Open Files");
             page.action_uri = "music:open-files";
             return page;
@@ -162,7 +162,7 @@ namespace Singularity.Apps.Music {
             if (node.has_prefix ("album:")) {
                 string key = node.substring (6);
                 var tracks = albums ()[key];
-                if (tracks == null) throw new MediaError.NOT_FOUND (_("The album is no longer in the library"));
+                if (tracks == null) throw new MediaError.NOT_FOUND (_("Album removed from the library"));
                 foreach (var t in tracks) items.add (track_item (t));
                 var page = slice (new MediaPage (tracks[0].album != "" ? tracks[0].album : _("Unknown Album")), items, token);
                 return page;
@@ -172,7 +172,7 @@ namespace Singularity.Apps.Music {
                 foreach (var e in albums ().entries) {
                     if (e.value[0].artist == name) items.add (album_item (e.key, e.value));
                 }
-                if (items.size == 0) throw new MediaError.NOT_FOUND (_("The artist is no longer in the library"));
+                if (items.size == 0) throw new MediaError.NOT_FOUND (_("Artist removed from the library"));
                 return slice (new MediaPage (name), items, token);
             }
             throw new MediaError.NOT_FOUND (_("Nothing to show here"));

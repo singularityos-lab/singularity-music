@@ -263,7 +263,7 @@ namespace Singularity.Apps.Music {
                 return yield s.search (level.query, MediaKind.AUDIO, token, c);
             }
             var b = level.source as Browsable;
-            if (b == null) throw new MediaError.UNSUPPORTED (_("This source cannot be browsed"));
+            if (b == null) throw new MediaError.UNSUPPORTED (_("This source has no browsable library"));
             return yield b.browse (level.node, token, c);
         }
 

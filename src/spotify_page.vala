@@ -85,9 +85,9 @@ namespace Singularity.Apps.Music {
             welcome.compact = true;
             welcome.app_icon_name = "singularity-account-music-service";
             welcome.title = "Spotify";
-            welcome.subtitle = _("Search Spotify, browse your library and choose what plays on your phone, your speakers or the Spotify app, all from Music.");
+            welcome.subtitle = _("Search Spotify, browse your library and control playback on your phone, speakers or the Spotify app.");
             welcome.add_action ("applications-engineering", _("Open the Spotify Developer Dashboard"),
-                _("Spotify asks each person to connect with an app of their own; it is free and takes a minute"), () => open_uri (DASHBOARD_URL));
+                _("Spotify requires a free developer app for each person"), () => open_uri (DASHBOARD_URL));
             box.append (welcome);
 
             var steps = new PreferencesGroup (_("Connect Your Spotify App"),
@@ -111,7 +111,7 @@ namespace Singularity.Apps.Music {
             _client_row.add_suffix (save);
             _client_row.entry_activated.connect (() => save_client.begin ());
             steps.add_row (_client_row);
-            _sign_in_row = new ActionRow (_("Sign In"), _("Spotify asks you to allow Music to see your library and control playback"));
+            _sign_in_row = new ActionRow (_("Sign In"), _("Spotify asks to allow library access and playback control"));
             _sign_in_btn = new Button.with_label (_("Sign In"));
             _sign_in_btn.add_css_class ("suggested-action");
             _sign_in_btn.valign = Align.CENTER;
@@ -130,7 +130,7 @@ namespace Singularity.Apps.Music {
             box.append (steps);
 
             _app_group = new PreferencesGroup (_("Spotify App on This Computer"),
-                _("Without a client ID, Music shows and controls what the Spotify app plays, also with a free account."));
+                _("Without a client ID, Music controls the Spotify app. Works with free accounts."));
             _app_group.margin_top = 12;
             _app_row = new ActionRow ("", null, "singularity-account-music-service");
             _app_play = new Button.from_icon_name ("media-playback-start-symbolic");
@@ -206,7 +206,7 @@ namespace Singularity.Apps.Music {
             }
             try {
                 yield Singularity.Accounts.Manager.get_default ().set_oauth_client ("spotify", id, "");
-                show_setup_status (_("Client ID saved. Now sign in."));
+                show_setup_status (_("Client ID saved. Sign in next."));
             } catch (Error e) {
                 show_setup_status (e.message);
             }
@@ -362,7 +362,7 @@ namespace Singularity.Apps.Music {
                             _host.show_message ("spotify", e.message);
                         }
                     } else if (mine == null) {
-                        _host.show_message ("spotify", _("%s is not ready yet, so Spotify plays on the device in use.").printf (_receiver.device_name));
+                        _host.show_message ("spotify", _("%s is not ready. Spotify keeps playing on the current device.").printf (_receiver.device_name));
                     }
                 }
                 var level = _library.current;
@@ -440,7 +440,7 @@ namespace Singularity.Apps.Music {
             title.xalign = 0;
             title.margin_start = 8;
             box.append (title);
-            string text = _("Spotify streams music only to its own apps and devices, so the sound comes from the device you choose here.");
+            string text = _("Spotify streams only to its own apps and devices. Sound comes from the device selected here.");
             if (_receiver != null) text = _receiver.status_text;
             var note = new Label (text);
             note.add_css_class ("dim-label");
