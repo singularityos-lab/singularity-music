@@ -161,7 +161,7 @@ namespace Singularity.Apps.Music {
             if (Variant.is_object_path (track)) call ("SetPosition", new Variant ("(ox)", track, position_us));
         }
 
-        public void raise_or_launch (Gtk.Window? parent) {
+        public void raise_or_launch (Sit.Window? parent) {
             if (_root != null) {
                 _root.call.begin ("Raise", null, DBusCallFlags.NONE, 3000, null, (o, r) => {
                     try {
@@ -175,7 +175,7 @@ namespace Singularity.Apps.Music {
             launch (parent);
         }
 
-        private void launch (Gtk.Window? parent) {
+        private void launch (Sit.Window? parent) {
             var info = app_info ();
             if (info == null) return;
             try {

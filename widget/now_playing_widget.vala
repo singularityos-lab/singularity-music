@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 
@@ -23,7 +23,7 @@ namespace SingularityMusicWidget {
         }
         private WidgetSize[] _sizes;
 
-        public Gtk.Widget create_instance(string instance_id, WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance(string instance_id, WidgetSize size, Variant? config) {
             return new NowPlayingView(size);
         }
     }
@@ -235,7 +235,7 @@ namespace SingularityMusicWidget {
         }
     }
 
-    public class NowPlayingView : Gtk.Box {
+    public class NowPlayingView : Sit.Box {
         private WidgetSize size;
         private NowPlayingSource source;
         private ulong handler = 0;
@@ -243,19 +243,19 @@ namespace SingularityMusicWidget {
         private string loaded_art = "";
         private Cancellable? art_cancel = null;
 
-        private Gtk.Stack stack;
-        private Gtk.Picture cover;
-        private Gtk.Image cover_icon;
-        private Gtk.Stack cover_stack;
-        private Gtk.Image app_icon;
-        private Gtk.Label app_label;
-        private Gtk.MenuButton players_btn;
-        private Gtk.Label title_label;
-        private Gtk.Label artist_label;
-        private Gtk.Button prev_btn;
-        private Gtk.Button play_btn;
-        private Gtk.Button next_btn;
-        private Gtk.ProgressBar progress;
+        private Sit.Stack stack;
+        private Sit.Picture cover;
+        private Sit.Image cover_icon;
+        private Sit.Stack cover_stack;
+        private Sit.Image app_icon;
+        private Sit.Label app_label;
+        private Sit.MenuButton players_btn;
+        private Sit.Label title_label;
+        private Sit.Label artist_label;
+        private Sit.Button prev_btn;
+        private Sit.Button play_btn;
+        private Sit.Button next_btn;
+        private Sit.ProgressBar progress;
 
         public NowPlayingView(WidgetSize size) {
             Object(orientation: Orientation.VERTICAL, spacing: 0);
@@ -266,7 +266,7 @@ namespace SingularityMusicWidget {
             add_css_class("media-player-card");
             source = NowPlayingSource.get_default();
 
-            stack = new Gtk.Stack();
+            stack = new Sit.Stack();
             stack.hexpand = true;
             stack.vexpand = true;
             stack.transition_type = StackTransitionType.CROSSFADE;
@@ -285,18 +285,18 @@ namespace SingularityMusicWidget {
 
         private bool compact { get { return size.w == 1 && size.h == 1; } }
 
-        private Gtk.Widget build_empty() {
-            var box = new Gtk.Box(Orientation.VERTICAL, 8);
+        private Sit.Widget build_empty() {
+            var box = new Sit.Box(Orientation.VERTICAL, 8);
             box.halign = Align.CENTER;
             box.valign = Align.CENTER;
-            var icon = new Gtk.Image.from_icon_name("dev.sinty.music");
+            var icon = new Sit.Image.from_icon_name("dev.sinty.music");
             icon.pixel_size = compact ? 48 : 56;
             box.append(icon);
             if (!compact) {
-                var label = new Gtk.Label(_("Nothing playing"));
+                var label = new Sit.Label(_("Nothing playing"));
                 label.add_css_class("heading");
                 box.append(label);
-                var open = new Gtk.Button.with_label(_("Open Music"));
+                var open = new Sit.Button.with_label(_("Open Music"));
                 open.add_css_class("suggested-action");
                 open.halign = Align.CENTER;
                 open.clicked.connect(open_music);
@@ -320,15 +320,15 @@ namespace SingularityMusicWidget {
             }
         }
 
-        private Gtk.Widget build_player() {
-            cover = new Gtk.Picture();
+        private Sit.Widget build_player() {
+            cover = new Sit.Picture();
             cover.content_fit = ContentFit.COVER;
             cover.can_shrink = true;
             cover.add_css_class("overview-photo");
             cover.overflow = Overflow.HIDDEN;
-            cover_icon = new Gtk.Image();
+            cover_icon = new Sit.Image();
             cover_icon.pixel_size = 64;
-            cover_stack = new Gtk.Stack();
+            cover_stack = new Sit.Stack();
             cover_stack.add_named(cover_icon, "icon");
             cover_stack.add_named(cover, "art");
             cover_stack.hexpand = true;
@@ -342,34 +342,34 @@ namespace SingularityMusicWidget {
             });
             cover_stack.add_controller(click);
 
-            app_icon = new Gtk.Image();
+            app_icon = new Sit.Image();
             app_icon.pixel_size = 16;
-            app_label = new Gtk.Label("");
+            app_label = new Sit.Label("");
             app_label.add_css_class("caption");
             app_label.add_css_class("dim-label");
             app_label.xalign = 0;
             app_label.hexpand = true;
             app_label.ellipsize = Pango.EllipsizeMode.END;
-            players_btn = new Gtk.MenuButton();
+            players_btn = new Sit.MenuButton();
             players_btn.icon_name = "view-more-horizontal-symbolic";
             players_btn.add_css_class("flat");
             players_btn.tooltip_text = _("Choose a player");
             players_btn.visible = false;
-            var header = new Gtk.Box(Orientation.HORIZONTAL, 6);
+            var header = new Sit.Box(Orientation.HORIZONTAL, 6);
             header.append(app_icon);
             header.append(app_label);
             header.append(players_btn);
 
-            title_label = new Gtk.Label("");
+            title_label = new Sit.Label("");
             title_label.add_css_class("heading");
             title_label.ellipsize = Pango.EllipsizeMode.END;
             title_label.xalign = 0;
-            artist_label = new Gtk.Label("");
+            artist_label = new Sit.Label("");
             artist_label.add_css_class("caption");
             artist_label.add_css_class("dim-label");
             artist_label.ellipsize = Pango.EllipsizeMode.END;
             artist_label.xalign = 0;
-            var text = new Gtk.Box(Orientation.VERTICAL, 2);
+            var text = new Sit.Box(Orientation.VERTICAL, 2);
             text.append(title_label);
             text.append(artist_label);
 
@@ -378,11 +378,11 @@ namespace SingularityMusicWidget {
             play_btn.remove_css_class("flat");
             play_btn.add_css_class("circular-button");
             next_btn = control("media-skip-forward-symbolic", _("Next"), "Next");
-            progress = new Gtk.ProgressBar();
+            progress = new Sit.ProgressBar();
             progress.hexpand = true;
 
             if (compact) {
-                var overlay = new Gtk.Overlay();
+                var overlay = new Sit.Overlay();
                 overlay.set_child(cover_stack);
                 play_btn.halign = Align.END;
                 play_btn.valign = Align.END;
@@ -392,14 +392,14 @@ namespace SingularityMusicWidget {
                 return overlay;
             }
 
-            var controls = new Gtk.Box(Orientation.HORIZONTAL, 4);
+            var controls = new Sit.Box(Orientation.HORIZONTAL, 4);
             controls.halign = Align.CENTER;
             controls.valign = Align.CENTER;
             controls.append(prev_btn);
             controls.append(play_btn);
             controls.append(next_btn);
 
-            var box = new Gtk.Box(Orientation.VERTICAL, 8);
+            var box = new Sit.Box(Orientation.VERTICAL, 8);
             box.margin_start = 14;
             box.margin_end = 14;
             box.margin_top = 12;
@@ -409,13 +409,13 @@ namespace SingularityMusicWidget {
                 cover_stack.hexpand = false;
                 cover_stack.set_size_request(76, 76);
                 cover_stack.valign = Align.CENTER;
-                var right = new Gtk.Box(Orientation.VERTICAL, 6);
+                var right = new Sit.Box(Orientation.VERTICAL, 6);
                 right.hexpand = true;
                 right.valign = Align.CENTER;
                 right.append(text);
                 controls.halign = Align.START;
                 right.append(controls);
-                var row = new Gtk.Box(Orientation.HORIZONTAL, 12);
+                var row = new Sit.Box(Orientation.HORIZONTAL, 12);
                 row.vexpand = true;
                 row.append(cover_stack);
                 row.append(right);
@@ -430,8 +430,8 @@ namespace SingularityMusicWidget {
             return box;
         }
 
-        private Gtk.Button control(string icon, string tooltip, string method) {
-            var b = new Gtk.Button.from_icon_name(icon);
+        private Sit.Button control(string icon, string tooltip, string method) {
+            var b = new Sit.Button.from_icon_name(icon);
             b.add_css_class("flat");
             b.tooltip_text = tooltip;
             b.valign = Align.CENTER;
@@ -479,10 +479,10 @@ namespace SingularityMusicWidget {
             var all = source.list();
             players_btn.visible = all.length > 1;
             if (all.length < 2) return;
-            var list = new Gtk.Box(Orientation.VERTICAL, 2);
-            var pop = new Gtk.Popover();
+            var list = new Sit.Box(Orientation.VERTICAL, 2);
+            var pop = new Sit.Popover();
             foreach (var p in all) {
-                var b = new Gtk.Button.with_label(p.identity);
+                var b = new Sit.Button.with_label(p.identity);
                 b.add_css_class("flat");
                 string name = p.bus_name;
                 b.clicked.connect(() => {

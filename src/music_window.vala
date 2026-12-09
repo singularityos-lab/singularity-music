@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Gee;
 using Singularity.MediaSources;
@@ -71,7 +71,7 @@ namespace Singularity.Apps.Music {
 
         public LibrarySearch? search { get; construct; }
 
-        public MusicWindow (Gtk.Application app, LibrarySearch? search) {
+        public MusicWindow (Sit.Application app, LibrarySearch? search) {
             Object (application: app, search: search);
             default_width = 1060;
             default_height = 680;
@@ -1257,7 +1257,7 @@ namespace Singularity.Apps.Music {
             get { return _isolated_active (); }
         }
 
-        public Gtk.Window? mini_window {
+        public Sit.Window? mini_window {
             get { return _mini_mode ? _mini : null; }
         }
 

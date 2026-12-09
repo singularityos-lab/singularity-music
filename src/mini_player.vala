@@ -1,14 +1,14 @@
-using Gtk;
+using Sit;
 using GLib;
 
 namespace Singularity.Apps.Music {
 
-    public class MiniPlayer : Gtk.Window {
-        private Gtk.Image _cover_img;
-        private Gtk.Label _title_lbl;
-        private Gtk.Label _artist_lbl;
-        private Gtk.Button _play_btn;
-        private Gtk.Scale _seek_bar;
+    public class MiniPlayer : Sit.Window {
+        private Sit.Image _cover_img;
+        private Sit.Label _title_lbl;
+        private Sit.Label _artist_lbl;
+        private Sit.Button _play_btn;
+        private Sit.Scale _seek_bar;
         private bool _seeking = false;
 
         public signal void play_pause_clicked ();
@@ -17,7 +17,7 @@ namespace Singularity.Apps.Music {
         public signal void seek_requested (double fraction);
         public signal void expand_clicked ();
 
-        public MiniPlayer (Gtk.Application app) {
+        public MiniPlayer (Sit.Application app) {
             Object (application: app);
             resizable = false;
             decorated = false;

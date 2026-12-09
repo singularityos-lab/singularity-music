@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 
 namespace Singularity.Apps.Music {
@@ -248,13 +248,13 @@ namespace Singularity.Apps.Music {
         public async void restore_model (Variant model) throws Error {
         }
 
-        public string window_kind (Gtk.Window w) {
+        public string window_kind (Sit.Window w) {
             if (w is MusicWindow) return "music";
             if (w is MiniPlayer && _window != null) return "mini";
             return "";
         }
 
-        public Variant save_window (Gtk.Window w) {
+        public Variant save_window (Sit.Window w) {
             return _window.save_migration ();
         }
 
@@ -262,7 +262,7 @@ namespace Singularity.Apps.Music {
             return _window != null ? _window.migration_files () : new string[0];
         }
 
-        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window (string kind, Variant data) throws Error {
             if (kind != "music" && kind != "mini") return null;
             if (_window != null) _window.destroy ();
             _window = _new_window ();
@@ -271,11 +271,11 @@ namespace Singularity.Apps.Music {
         }
 
         private void _setup_styles () {
-            var provider = new Gtk.CssProvider ();
+            var provider = new Sit.CssProvider ();
             provider.load_from_data (MUSIC_CSS.data);
-            Gtk.StyleContext.add_provider_for_display (
+            Sit.StyleContext.add_provider_for_display (
                 Gdk.Display.get_default (), provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_USER + 1);
+                Sit.STYLE_PROVIDER_PRIORITY_USER + 1);
         }
 
         private const string MUSIC_CSS = """
