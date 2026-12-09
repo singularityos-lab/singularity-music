@@ -165,7 +165,7 @@ namespace SingularityMusicWidget {
                 }
                 if (st.title == "" && meta != null) {
                     var u = meta.lookup_value("xesam:url", VariantType.STRING);
-                    if (u != null) st.title = Path.get_basename(Uri.unescape_string(u.get_string()) ?? u.get_string());
+                    if (u != null) st.title = GLib.Path.get_basename(Uri.unescape_string(u.get_string()) ?? u.get_string());
                 }
             } catch (Error e) {}
             changed();
@@ -334,7 +334,7 @@ namespace SingularityMusicWidget {
             cover_stack.hexpand = true;
             cover_stack.vexpand = true;
             cover_stack.tooltip_text = _("Show the player");
-            cover_stack.cursor = new Gdk.Cursor.from_name("pointer", null);
+            cover_stack.cursor = new Sit.Cursor.from_name("pointer", null);
             var click = new GestureClick();
             click.released.connect(() => {
                 var st = source.current();
@@ -535,7 +535,7 @@ namespace SingularityMusicWidget {
                     try {
                         var bytes = Singularity.HttpBody.read.end(r);
                         if (cancel.is_cancelled() || msg.status_code != 200) return;
-                        cover.paintable = Gdk.Texture.from_bytes(bytes);
+                        cover.paintable = Sit.Texture.from_bytes(bytes);
                         cover_stack.visible_child_name = "art";
                     } catch (Error e) {
                         if (!cancel.is_cancelled()) cover_stack.visible_child_name = "icon";
@@ -548,7 +548,7 @@ namespace SingularityMusicWidget {
                 try {
                     var bytes = file.load_bytes_async.end(r, null);
                     if (cancel.is_cancelled()) return;
-                    cover.paintable = Gdk.Texture.from_bytes(bytes);
+                    cover.paintable = Sit.Texture.from_bytes(bytes);
                     cover_stack.visible_child_name = "art";
                 } catch (Error e) {
                     if (!cancel.is_cancelled()) cover_stack.visible_child_name = "icon";

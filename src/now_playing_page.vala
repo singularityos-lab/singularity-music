@@ -1,5 +1,4 @@
 using Sit;
-using Gdk;
 
 namespace Singularity.Apps.Music {
 
@@ -14,7 +13,7 @@ namespace Singularity.Apps.Music {
     public class NowPlayingPage : Sit.Box {
 
         // ── Background / accent ───────────────────────────────────────────
-        private Gdk.Texture?        _bg_texture   = null;
+        private Sit.Texture?        _bg_texture   = null;
         private Sit.CssProvider?    _css_provider = null;
 
         [GtkChild (name = "content_box")] unowned Box _content_box;
@@ -123,8 +122,8 @@ namespace Singularity.Apps.Music {
             if (track.cover != null) {
                 _cover_pic.paintable = track.cover;
                 _cover_stack.visible_child_name = "art";
-                if (track.cover is Gdk.Texture) {
-                    var tex = (Gdk.Texture) track.cover;
+                if (track.cover is Sit.Texture) {
+                    var tex = (Sit.Texture) track.cover;
                     _set_bg (tex);
                     _apply_accent_from_texture (tex);
                 }
@@ -178,7 +177,7 @@ namespace Singularity.Apps.Music {
 
         // ── Background (snapshot override) ───────────────────────────────
 
-        private void _set_bg (Gdk.Texture? tex) {
+        private void _set_bg (Sit.Texture? tex) {
             _bg_texture = tex;
             if (tex != null) add_css_class ("has-art");
             else             remove_css_class ("has-art");
@@ -203,7 +202,7 @@ namespace Singularity.Apps.Music {
                 snap.append_texture (_bg_texture, draw_rect);
                 snap.pop ();
 
-                var dark = Gdk.RGBA ();
+                var dark = Sit.RGBA ();
                 dark.red = 0.04f; dark.green = 0.02f; dark.blue = 0.07f;
                 dark.alpha = 0.62f;
                 var full = Graphene.Rect ();
@@ -221,7 +220,7 @@ namespace Singularity.Apps.Music {
          * to a vivid colour (S≈0.72, L≈0.62) suitable for use as an accent
          * on a dark background.
          */
-        private void _apply_accent_from_texture (Gdk.Texture tex) {
+        private void _apply_accent_from_texture (Sit.Texture tex) {
             int w = tex.width;
             int h = tex.height;
             if (w <= 0 || h <= 0) { _reset_accent (); return; }
@@ -275,7 +274,7 @@ namespace Singularity.Apps.Music {
             if (avg_hue < 0) avg_hue += 1.0;
 
             // Build a vibrant colour: dominant hue, high S, mid-high L
-            Gdk.RGBA accent = _hsl_to_rgba (avg_hue, 0.72, 0.62);
+            Sit.RGBA accent = _hsl_to_rgba (avg_hue, 0.72, 0.62);
             _apply_accent (accent);
         }
 
@@ -287,7 +286,7 @@ namespace Singularity.Apps.Music {
             }
         }
 
-        private void _apply_accent (Gdk.RGBA color) {
+        private void _apply_accent (Sit.RGBA color) {
             string hex = _rgba_to_hex (color);
             string css = """
                 .music-play-btn {
@@ -317,7 +316,7 @@ namespace Singularity.Apps.Music {
 
         // ── Colour math helpers ───────────────────────────────────────────
 
-        private Gdk.RGBA _hsl_to_rgba (double h, double s, double l) {
+        private Sit.RGBA _hsl_to_rgba (double h, double s, double l) {
             double r, g, b;
             if (s == 0) {
                 r = g = b = l;
@@ -328,7 +327,7 @@ namespace Singularity.Apps.Music {
                 g = _hue_to_rgb (p, q, h);
                 b = _hue_to_rgb (p, q, h - 1.0 / 3.0);
             }
-            var rgba = Gdk.RGBA ();
+            var rgba = Sit.RGBA ();
             rgba.red   = (float) r;
             rgba.green = (float) g;
             rgba.blue  = (float) b;
@@ -345,7 +344,7 @@ namespace Singularity.Apps.Music {
             return p;
         }
 
-        private string _rgba_to_hex (Gdk.RGBA c) {
+        private string _rgba_to_hex (Sit.RGBA c) {
             int r = (int)(c.red   * 255).clamp (0, 255);
             int g = (int)(c.green * 255).clamp (0, 255);
             int b = (int)(c.blue  * 255).clamp (0, 255);

@@ -1,5 +1,5 @@
 using GLib;
-using Gdk;
+using Sit;
 
 namespace Singularity.Apps.Music {
 
@@ -191,7 +191,7 @@ namespace Singularity.Apps.Music {
             }
         }
 
-        public void update_track (TrackInfo? track, Gdk.Texture? cover) {
+        public void update_track (TrackInfo? track, Sit.Texture? cover) {
             string? art_url = null;
             if (cover != null) {
                 if (_art_path == null)

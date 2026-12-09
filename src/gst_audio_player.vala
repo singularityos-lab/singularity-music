@@ -1,5 +1,5 @@
 using Gst;
-using Gdk;
+using Sit;
 using GLib;
 
 namespace Singularity.Apps.Music {
@@ -74,7 +74,7 @@ namespace Singularity.Apps.Music {
         private void _parse_tags (Gst.TagList tags) {
             string? title = null, artist = null, album = null;
             int64 dur = 0;
-            Gdk.Paintable? cover = null;
+            Sit.Paintable? cover = null;
 
             tags.get_string (Gst.Tags.TITLE, out title);
             tags.get_string (Gst.Tags.ARTIST, out artist);
@@ -92,7 +92,7 @@ namespace Singularity.Apps.Music {
                             loader.write (minfo.data);
                             loader.close ();
                             var pixbuf = loader.get_pixbuf ();
-                            if (pixbuf != null) cover = Gdk.Texture.for_pixbuf (pixbuf);
+                            if (pixbuf != null) cover = Singularity.Imaging.texture_from_pixbuf (pixbuf);
                         } catch {}
                         buf.unmap (minfo);
                     }

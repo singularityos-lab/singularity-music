@@ -182,7 +182,7 @@ namespace Singularity.Apps.Music {
                 string[] candidates = {};
                 try {
                     string self = FileUtils.read_link ("/proc/self/exe");
-                    candidates += Path.build_filename (Path.get_dirname (Path.get_dirname (self)), "libexec", "singularity-accounts-signin");
+                    candidates += GLib.Path.build_filename (GLib.Path.get_dirname (GLib.Path.get_dirname (self)), "libexec", "singularity-accounts-signin");
                 } catch (FileError e) {
                 }
                 candidates += "/usr/libexec/singularity-accounts-signin";
@@ -820,7 +820,7 @@ namespace Singularity.Apps.Music {
         private void _refresh_track (TrackInfo t) {
             _now_playing.update_track (t);
             _transport.update_track (t);
-            _mpris.update_track (t, t.cover != null ? (t.cover as Gdk.Texture) : null);
+            _mpris.update_track (t, t.cover != null ? (t.cover as Sit.Texture) : null);
             if (_mini != null) _mini.update_track (t);
         }
 

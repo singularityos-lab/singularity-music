@@ -4,7 +4,7 @@ namespace Singularity.Apps.Music {
         public signal void position_updated (int64 pos, int64 dur);
         public signal void track_ended ();
         public signal void error_occurred (string msg);
-        public signal void metadata_ready (string? title, string? artist, string? album, int64 duration, Gdk.Paintable? cover);
+        public signal void metadata_ready (string? title, string? artist, string? album, int64 duration, Sit.Paintable? cover);
         public signal void playing_changed (bool playing);
 
         public abstract bool is_playing { get; }

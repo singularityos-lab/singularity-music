@@ -2,7 +2,7 @@ namespace Singularity.Apps.Music {
 
     public class Artwork : Object {
         private static Artwork? _default = null;
-        private Gee.HashMap<string, Gdk.Texture> _memory = new Gee.HashMap<string, Gdk.Texture> ();
+        private Gee.HashMap<string, Sit.Texture> _memory = new Gee.HashMap<string, Sit.Texture> ();
         private Gee.LinkedList<string> _order = new Gee.LinkedList<string> ();
         private Soup.Session? _session = null;
         private string _dir;
@@ -20,17 +20,17 @@ namespace Singularity.Apps.Music {
             _session = session;
         }
 
-        private void remember (string url, Gdk.Texture tex) {
+        private void remember (string url, Sit.Texture tex) {
             _memory[url] = tex;
             _order.add (url);
             while (_order.size > 300) _memory.unset (_order.poll_head ());
         }
 
-        public Gdk.Texture? cached (string url) {
+        public Sit.Texture? cached (string url) {
             return _memory[url];
         }
 
-        public async Gdk.Texture? load (string url, Cancellable? cancellable = null) {
+        public async Sit.Texture? load (string url, Cancellable? cancellable = null) {
             if (url == "") return null;
             var hit = _memory[url];
             if (hit != null) return hit;
@@ -58,10 +58,10 @@ namespace Singularity.Apps.Music {
             }
         }
 
-        private async Gdk.Texture? load_scaled (File file, Cancellable? cancellable) throws Error {
+        private async Sit.Texture? load_scaled (File file, Cancellable? cancellable) throws Error {
             var stream = yield file.read_async (Priority.LOW, cancellable);
             var pixbuf = yield new Gdk.Pixbuf.from_stream_at_scale_async (stream, 512, 512, true, cancellable);
-            return Gdk.Texture.for_pixbuf (pixbuf);
+            return Singularity.Imaging.texture_from_pixbuf (pixbuf);
         }
     }
 }

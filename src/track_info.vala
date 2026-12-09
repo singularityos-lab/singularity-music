@@ -1,5 +1,5 @@
 using GLib;
-using Gdk;
+using Sit;
 
 namespace Singularity.Apps.Music {
 
@@ -9,7 +9,7 @@ namespace Singularity.Apps.Music {
         public string artist { get; set; default = "Unknown Artist"; }
         public string album { get; set; default = "Unknown Album"; }
         public int64 duration { get; set; default = 0; }
-        public Gdk.Paintable? cover { get; set; default = null; }
+        public Sit.Paintable? cover { get; set; default = null; }
         public string source_id { get; set; default = ""; }
         public string item_id { get; set; default = ""; }
         public string external_url { get; set; default = ""; }

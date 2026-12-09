@@ -309,7 +309,7 @@ namespace Singularity.Apps.Music {
 
         private static string color_icon (string name) {
             string base_name = name.has_suffix ("-symbolic") ? name.substring (0, name.length - 9) : name;
-            var display = Gdk.Display.get_default ();
+            var display = Sit.Display.get_default ();
             if (display != null && Sit.IconTheme.get_for_display (display).has_icon (base_name)) return base_name;
             return "folder-music";
         }
@@ -561,10 +561,10 @@ namespace Singularity.Apps.Music {
 
         private void attach_menu (Widget w, MediaItem it) {
             var click = new GestureClick ();
-            click.button = Gdk.BUTTON_SECONDARY;
+            click.button = Sit.BUTTON_SECONDARY;
             click.pressed.connect ((n, x, y) => {
                 var menu = new ContextMenu (w);
-                Gdk.Rectangle rect = { (int) x, (int) y, 1, 1 };
+                Sit.Rectangle rect = { (int) x, (int) y, 1, 1 };
                 menu.set_pointing_to (rect);
                 bool isolated = (current.source.features & SourceFeatures.ISOLATED) != 0;
                 if (it.playable) {
