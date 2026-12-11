@@ -1,4 +1,4 @@
-Template(class: "SingularityAppsMusicNowPlayingPage", parent: "GtkBox") {
+Template(class: "SingularityAppsMusicNowPlayingPage", parent: "Box") {
     VBox(id: "content_box", halign: "center", valign: "center", hexpand: true, vexpand: true,
          marginStart: 32, marginEnd: 32, marginTop: 24, marginBottom: 24) {
 
