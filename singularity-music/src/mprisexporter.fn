@@ -3,6 +3,7 @@ package main
 import music
 import sinty
 import sinty.cells as cells
+import sinty.collections as col
 import sinty.media as media
 import sit
 import sit.gio as gio
@@ -19,7 +20,7 @@ struct mprisState {
 }
 
 /// The player as the media controls of the desktop see it.
-struct MprisExporter {
+struct MprisExporter implements col.Cloner<MprisExporter> {
     state cells.Cell<mprisState>
 
     fn Clone(self) MprisExporter { MprisExporter { state = self.state.Clone() } }
@@ -75,7 +76,7 @@ struct MprisExporter {
 
     fn metadata(self) sinty.Variant {
         const track = cells.Read<mprisState, Option<music.TrackInfo>>(self.state, fn(state mprisState) Option<music.TrackInfo> {
-            keptTrack(state.track)
+            cells.Kept<music.TrackInfo>(state.track)
         })
         const art = cells.Read<mprisState, String>(self.state, fn(state mprisState) String { text.Copy(state.artUrl) })
         var fields = sinty.NewVariantBuilder("a{sv}")
@@ -105,7 +106,7 @@ struct MprisExporter {
     fn UpdateTrack(self, track Option<music.TrackInfo>) void {
         const art = coverFile(track)
         self.state.Edit(fn(&state mprisState) void capture(track, art) {
-            state.track = keptTrack(track)
+            state.track = cells.Kept<music.TrackInfo>(track)
             state.artUrl = text.Copy(art)
         })
         self.announce("Metadata")
@@ -124,19 +125,12 @@ struct MprisExporter {
     fn UpdatePosition(self, position i64) void { self.state.Edit(fn(&state mprisState) void capture(position) { state.position = position / 1000 }) }
 }
 
-fn keptTrack(track Option<music.TrackInfo>) Option<music.TrackInfo> {
-    match track {
-        Some(found): .Some(found.Clone())
-        None: .None
-    }
-}
-
 /// Writes the cover of a song to a file and gives its address.
 fn coverFile(track Option<music.TrackInfo>) String {
-    const found = track else { return "" }
+    const found = cells.Kept<music.TrackInfo>(track) else { return "" }
     const cover = found.Cover() else { return "" }
     const path = gio.BuildFilename(gio.GetTmpDir(), "singularity-music-cover.png")
-    cover.SaveToPng(path) else { return "" }
+    if !cover.SaveToPng(path) return ""
     "file://" + path
 }
 

@@ -5,6 +5,7 @@ import sinty
 import sinty.cells as cells
 import sinty.mediasources as mediasources
 import sit.gio as gio
+import std.collections
 import std.text
 import texts
 
@@ -33,19 +34,13 @@ methods MusicWindow {
 
     fn receiver(self) Option<mediasources.LocalReceiver> {
         cells.Read<windowState, Option<mediasources.LocalReceiver>>(self.state, fn(state windowState) Option<mediasources.LocalReceiver> {
-            match state.receiver {
-                Some(found): .Some(found.Clone())
-                None: .None
-            }
+            cells.Kept<mediasources.LocalReceiver>(state.receiver)
         })
     }
 
     fn pipe(self) Option<music.PipeAudioPlayer> {
         cells.Read<windowState, Option<music.PipeAudioPlayer>>(self.state, fn(state windowState) Option<music.PipeAudioPlayer> {
-            match state.pipe {
-                Some(found): .Some(found.Clone())
-                None: .None
-            }
+            cells.Kept<music.PipeAudioPlayer>(state.pipe)
         })
     }
 
@@ -191,15 +186,16 @@ methods MusicWindow {
             wanted
         })
         if url == "" return
+        const address = text.Copy(url)
         const helper = signInHelper()
         if helper == "" {
             self.toast(tr("Sign in to Spotify in your browser to play it in Music"))
             self.sourceHost.OpenExternal(url)
             return
         }
-        var command = sinty.NewQueue<String>()
-        for word in [helper, "--url", url, "--provider-name", "Spotify", "--provider-icon", "singularity-account-music-service"] {
-            command.Push(text.Copy(word))
+        var command = collections.NewQueue<String>()
+        for word in [text.Copy(helper), "--url", text.Copy(url), "--provider-name", "Spotify", "--provider-icon", "singularity-account-music-service"] {
+            command.Enqueue(text.Copy(word))
         }
         self.state.Edit(fn(&state windowState) void { state.signingIn = true })
         const window = self.Clone()
@@ -207,10 +203,13 @@ methods MusicWindow {
             window.state.Edit(fn(&state windowState) void { state.signingIn = false })
             if status == 3 { window.toast(tr("Finish signing in to Spotify in your browser")) }
         })
-        if started return
+        match started {
+            Ok(_): { return }
+            Err(problem): { gio.Warning("singularity-music", "music: " + problem) }
+        }
         self.state.Edit(fn(&state windowState) void { state.signingIn = false })
         self.toast(tr("Sign in to Spotify in your browser to play it in Music"))
-        self.sourceHost.OpenExternal(url)
+        self.sourceHost.OpenExternal(address)
     }
 }
 
@@ -223,7 +222,7 @@ fn signInHelper() String {
     var candidates = texts.NewList()
     match gio.FileReadLink("/proc/self/exe") {
         Ok(program): {
-            const prefix = gio.PathGetDirname(gio.PathGetDirname(program))
+            const prefix = gio.PathDirname(gio.PathDirname(program))
             candidates.Append(gio.BuildFilename(gio.BuildFilename(prefix, "libexec"), "singularity-accounts-signin"))
         }
         Err(_): {}

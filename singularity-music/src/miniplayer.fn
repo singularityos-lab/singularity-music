@@ -3,10 +3,11 @@ package main
 import music
 import sinty
 import sinty.cells as cells
+import sinty.collections as col
 import sit
 
 /// The small window with the song that plays, shown in place of the main one.
-struct MiniPlayer {
+struct MiniPlayer implements col.Cloner<MiniPlayer> {
     Window sit.ApplicationWindow
     cover sit.Image
     title sit.Label
@@ -27,7 +28,7 @@ struct MiniPlayer {
     }
 
     fn UpdateTrack(self, track Option<music.TrackInfo>) void {
-        const found = track else {
+        const found = cells.Kept<music.TrackInfo>(track) else {
             self.title.SetLabel(tr("No track playing"))
             self.artist.SetLabel("")
             self.cover.SetFromIconName("audio-x-generic")

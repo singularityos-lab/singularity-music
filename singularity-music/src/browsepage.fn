@@ -59,7 +59,7 @@ struct browseState {
 }
 
 /// Shows the containers and the songs of a source, one level inside the other.
-struct BrowsePage {
+struct BrowsePage implements col.Cloner<BrowsePage> {
     Root sit.Box
     header sit.Box
     back sit.Button
@@ -611,7 +611,7 @@ struct BrowsePage {
         const source = work.source.Clone()
         const node = text.Copy(work.containers.At(work.at))
         const token = text.Copy(work.token)
-        const stop = work.stop
+        const stop = work.stop.Clone()
         const kept = cells.NewCell<collection>($work)
         source.Browse(node, token, stop, fn(found Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($page, $kept) {
             page.collect(cells.Change<collection, collection>(kept, fn(&work collection) collection capture(found) {
@@ -701,10 +701,20 @@ struct collection {
 
     fn copy(self) collection {
         collection {
-            source = self.source.Clone() containers = self.containers.Clone() at = self.at token = text.Copy(self.token) pages = self.pages
-            songs = col.CloneVec(self.songs) shuffle = self.shuffle stop = self.stop
+            source = self.source.Clone() containers = copiedTexts(self.containers) at = self.at token = text.Copy(self.token) pages = self.pages
+            songs = col.CloneVec(self.songs) shuffle = self.shuffle stop = self.stop.Clone()
         }
     }
+}
+
+fn copiedTexts(list texts.List) texts.List {
+    var copied = texts.NewList()
+    var at = 0
+    while at < list.Len() {
+        copied.Append(text.Copy(list.At(at)))
+        at += 1
+    }
+    copied
 }
 
 fn insetHeader(header sit.Box, window sinty.AppWindow) void { header.SetMarginStart(if window.SidebarToggleShown() { 64 } else { 24 }) }
@@ -880,7 +890,7 @@ fn NewBrowsePage() BrowsePage {
     const statusAction = sit.NewButtonWithLabel("")
     statusAction.AddCssClass("pill")
     statusAction.SetHalign(.Center)
-    status.SetChild(statusAction)
+    status.SetChild(.Some(statusAction.AsWidget()))
     discard stack.AddNamed(status.Root, "status")
     root.Append(stack)
 

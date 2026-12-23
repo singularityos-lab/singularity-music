@@ -1,0 +1,296 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.i18n as i18n
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+
+/// Listening with other people: everyone hears the same song at the same moment.
+methods MusicWindow {
+    fn together(self) Option<services.CollabPlayTogether> {
+        cells.Read<windowState, Option<services.CollabPlayTogether>>(self.state, fn(state windowState) Option<services.CollabPlayTogether> {
+            cells.Kept<services.CollabPlayTogether>(state.together.session)
+        })
+    }
+
+    fn invitable(self) Option<services.CollabPlayTogether> {
+        const running = self.together() else {
+            return cells.Read<windowState, Option<services.CollabPlayTogether>>(self.state, fn(state windowState) Option<services.CollabPlayTogether> {
+                cells.Kept<services.CollabPlayTogether>(state.together.pending)
+            })
+        }
+        .Some(running)
+    }
+
+    fn isTogether(self, id u64) bool {
+        cells.Peek<services.CollabPlayTogether, bool>(self.together(), false, fn(session services.CollabPlayTogether) bool capture(id) { session.Id == id })
+    }
+
+    fn localPlays(self) bool { self.player().Same(self.local.Player) }
+
+    fn cuePending(self) bool { cells.Read<windowState, bool>(self.state, fn(state windowState) bool { state.cue.pending }) }
+
+    fn showShareMenu(self) void {
+        const menu = self.App.BubbleContextMenu(self.bubbles.share)
+        const app = self.App
+        menu.AddItem(tr("Share…"), "singularity-share-symbolic", fn() void capture(app) { app.RunCommand("share") })
+        match self.together() {
+            Some(session): { self.addTogetherItems(menu, session.Hosting()) }
+            None: {
+                if shareableUri(self.PlayingTrack()) != "" && self.localPlays() {
+                    const hosted = self.Clone()
+                    menu.AddItem(tr("Listen Together…"), "system-users-symbolic", fn() void capture($hosted) { hosted.startTogether(false) })
+                    const hearing = self.Clone()
+                    menu.AddItem(tr("Listen Together to Hear Only…"), "system-users-symbolic", fn() void capture($hearing) { hearing.startTogether(true) })
+                }
+            }
+        }
+        menu.Popup()
+    }
+
+    fn addTogetherItems(self, menu sinty.ContextMenu, hosting bool) void {
+        if hosting {
+            const inviting = self.Clone()
+            menu.AddItem(tr("Invite More People…"), "system-users-symbolic", fn() void capture($inviting) { inviting.inviteTogether() })
+        }
+        const stopping = self.Clone()
+        menu.AddItem(tr("Stop Listening Together"), "process-stop-symbolic", fn() void capture($stopping) { stopping.stopTogether() })
+    }
+
+    fn showPeopleMenu(self) void {
+        const session = self.together() else { return }
+        const menu = self.App.BubbleContextMenu(self.bubbles.together)
+        self.addTogetherItems(menu, session.Hosting())
+        menu.Popup()
+    }
+
+    fn startTogether(self, hearOnly bool) void {
+        const track = self.PlayingTrack() else { return }
+        const uri = shareableUri(.Some(track.Clone()))
+        if uri == "" return
+        const session = services.NewCollabPlayTogether("Music", track.Title(), true)
+        const problem = session.SetMedia(uri, track.Title())
+        if problem != "" {
+            self.toast(problem)
+            return
+        }
+        session.Report(self.Playing(), self.Position() / 1000000, 1.0)
+        self.state.Edit(fn(&state windowState) void capture(session, hearOnly, uri) {
+            state.together.uri = text.Copy(uri)
+            state.together.pending = .Some(session.Clone())
+            state.together.viewOnly = hearOnly
+        })
+        self.inviteTogether()
+    }
+
+    fn inviteTogether(self) void {
+        const session = self.invitable() else { return }
+        const viewOnly = cells.Read<windowState, bool>(self.state, fn(state windowState) bool { state.together.viewOnly })
+        const anchor = self.bubbles.share
+        const linked = self.Clone()
+        const shared = session.Clone()
+        const link = fn() void capture($linked, $shared, anchor, viewOnly) {
+            const joining = linked.Clone()
+            const offered = shared.Clone()
+            shared.Session.CreateLink(viewOnly, fn(address String, problem String) void capture($joining, $offered, anchor) {
+                if problem != "" {
+                    gio.Warning("singularity-music", "together: " + problem)
+                    return
+                }
+                services.CollabShowLink(anchor, address)
+                joining.keepPending(offered)
+            })
+        }
+        const inviting = self.Clone()
+        const asked = session.Clone()
+        services.CollabPick(anchor, true, fn(person services.CollabPerson) void capture($inviting, $asked, viewOnly) {
+            const joining = inviting.Clone()
+            const offered = asked.Clone()
+            asked.Session.ShareWith(person, viewOnly, fn(problem String) void capture($joining, $offered) {
+                if problem != "" {
+                    gio.Warning("singularity-music", "together: " + problem)
+                    return
+                }
+                joining.keepPending(offered)
+            })
+        }, .Some($link))
+    }
+
+    fn keepPending(self, session services.CollabPlayTogether) void {
+        if self.together().IsSome() return
+        self.state.Edit(fn(&state windowState) void { state.together.pending = .None })
+        self.AttachTogether(session)
+    }
+
+    /// Follows a session: the player goes where the others are.
+    fn AttachTogether(self, session services.CollabPlayTogether) void {
+        self.stopTogether()
+        self.state.Edit(fn(&state windowState) void capture(session) { state.together.session = .Some(session.Clone()) })
+        const joined = self.Clone()
+        discard session.Session.ConnectPersonJoined(fn(_name String) void capture($joined) { joined.updateTogetherLabel() })
+        const left = self.Clone()
+        discard session.Session.ConnectPersonLeft(fn(_name String) void capture($left) { left.updateTogetherLabel() })
+        const moved = self.Clone()
+        const moving = session.Id
+        discard session.ConnectRemoteState(fn(state services.CollabPlayback) void capture($moved, moving) {
+            discard state
+            if moved.isTogether(moving) { moved.applyShared() }
+        })
+        const changed = self.Clone()
+        const changing = session.Clone()
+        discard session.ConnectMediaChanged(fn() void capture($changed, $changing) {
+            if changed.isTogether(changing.Id) && !changing.Hosting() { changed.loadSharedTrack() }
+        })
+        const ended = self.Clone()
+        const ending = session.Id
+        discard session.ConnectEnded(fn() void capture($ended, ending) { if ended.isTogether(ending) { ended.dropTogether() } })
+        const ticking = self.Clone()
+        const timer = sit.AddTimeoutSeconds(sit.PriorityDefault(), 5, fn() bool capture($ticking) {
+            ticking.applyShared()
+            true
+        })
+        self.state.Edit(fn(&state windowState) void capture(timer) { state.together.timer = timer })
+        self.updateTogetherLabel()
+        if !session.Hosting() { self.loadSharedTrack() }
+    }
+
+    /// Gives the others the next song, when they can open it too.
+    fn shareTrack(self, track music.TrackInfo) void {
+        const session = self.together() else { return }
+        if !session.Hosting() return
+        const uri = shareableUri(.Some(track.Clone()))
+        const same = cells.Read<windowState, bool>(self.state, fn(state windowState) bool capture(uri) { text.Equal(state.together.uri, uri) })
+        if uri == "" || same return
+        const problem = session.SetMedia(uri, track.Title())
+        if problem != "" {
+            gio.Warning("singularity-music", "together: " + problem)
+            return
+        }
+        self.state.Edit(fn(&state windowState) void capture(uri) { state.together.uri = text.Copy(uri) })
+        session.Report(true, 0, 1.0)
+    }
+
+    fn loadSharedTrack(self) void {
+        const session = self.together() else { return }
+        if !session.HasMedia() return
+        const serial = cells.Change<windowState, i32>(self.state, fn(&state windowState) i32 {
+            state.together.serial += 1
+            state.together.serial
+        })
+        self.bubbles.together.SetLabel(tr("Getting the Song…"))
+        self.bubbles.together.SetVisible(true)
+        const window = self.Clone()
+        const asked = session.Clone()
+        discard session.FetchMedia(fn(uri String, problem Option<services.CollabFileProblem>) void capture($window, $asked, serial) {
+            const newest = cells.Read<windowState, i32>(window.state, fn(state windowState) i32 { state.together.serial })
+            if serial != newest || !window.isTogether(asked.Id) return
+            match problem {
+                Some(failure): { window.toast(failure.Message) }
+                None: { window.playShared(asked, uri) }
+            }
+            window.updateTogetherLabel()
+        })
+    }
+
+    fn playShared(self, session services.CollabPlayTogether, uri String) void {
+        var position i64 = 0
+        var playing = false
+        match session.Current() {
+            Some(shared): {
+                position = shared.Position
+                playing = shared.Playing
+            }
+            None: {}
+        }
+        self.player().Pause()
+        self.Queue.Clear()
+        self.Queue.AddUris(oneText(uri))
+        match self.Queue.GetTrack(0) {
+            Some(track): {
+                const title = session.MediaTitle()
+                track.Edit(fn(&facts music.TrackFacts) void capture(title) { facts.Title = text.Copy(title) })
+                self.setCue(track, position * 1000000, playing)
+                self.playTrack(self.Queue.PlayIndex(0))
+            }
+            None: {}
+        }
+        self.updateWelcome()
+    }
+
+    /// Makes the next start of a song go to a moment, playing or paused.
+    fn setCue(self, track music.TrackInfo, position i64, play bool) void {
+        self.state.Edit(fn(&state windowState) void capture(track, position, play) {
+            state.cue = cueState { track = .Some(track.Clone()) position = position play = play pending = true }
+        })
+    }
+
+    fn applyShared(self) void {
+        const session = self.together() else { return }
+        if !self.localPlays() || self.cuePending() || self.Duration() <= 0 return
+        const shared = session.Current() else { return }
+        const player = self.player()
+        if services.CollabNeedsSeek(player.Position() / 1000000, shared.Position) {
+            player.Seek(shared.Position * 1000000)
+            self.updatePosition(shared.Position * 1000000, player.Duration())
+        }
+        if shared.Playing == player.IsPlaying() return
+        if shared.Playing { player.Play() } else { player.Pause() }
+    }
+
+    fn reportTogether(self, position i64) void {
+        const session = self.together() else { return }
+        if !self.localPlays() || self.cuePending() return
+        session.Report(self.Playing(), position / 1000000, 1.0)
+    }
+
+    fn dropTogether(self) void {
+        const timer = cells.Change<windowState, u32>(self.state, fn(&state windowState) u32 {
+            const running = state.together.timer
+            state.together.timer = 0
+            state.together.session = .None
+            state.together.uri = ""
+            running
+        })
+        if timer != 0 { sit.RemoveSource(timer) }
+        self.bubbles.together.SetVisible(false)
+    }
+
+    fn stopTogether(self) void {
+        const session = self.together() else { return }
+        self.dropTogether()
+        session.Stop(fn() void {})
+    }
+
+    fn updateTogetherLabel(self) void {
+        const session = self.together() else {
+            self.bubbles.together.SetVisible(false)
+            return
+        }
+        self.bubbles.together.SetLabel(peopleLabel(session))
+        self.bubbles.together.SetVisible(true)
+    }
+}
+
+/// The address the others can open too, or nothing when the song plays only here.
+fn shareableUri(wanted Option<music.TrackInfo>) String {
+    const track = cells.Kept<music.TrackInfo>(wanted) else { return "" }
+    const uri = track.Uri()
+    if text.StartsWith(uri, "file://") return uri
+    if track.SourceId() == "" && services.CollabIsRemoteUri(uri) return uri
+    ""
+}
+
+fn peopleLabel(session services.CollabPlayTogether) String {
+    const people = session.Session.People()
+    if people.Len() == 0 && session.Hosting() return tr("Waiting for People")
+    if people.Len() == 0 return tr("Listening Together")
+    var first = ""
+    discard people.Visit(0, fn(name String) void capture(&first) { first = text.Copy(name) })
+    if people.Len() == 1 return i18n.Fill1(tr("With %s"), first)
+    i18n.Fill2(tr("With %s and %d More"), first, format.I32(people.Len() - 1))
+}

@@ -4,6 +4,7 @@ import music
 import reals
 import sinty
 import sinty.cells as cells
+import sinty.collections as col
 import sit
 import std.format
 
@@ -13,7 +14,7 @@ struct stripState {
 }
 
 /// The strip below the pages with the song that plays and its controls.
-struct TransportStrip {
+struct TransportStrip implements col.Cloner<TransportStrip> {
     Root sit.Box
     cover sit.Image
     coverStack sit.Stack

@@ -25,7 +25,7 @@ struct listenState {
 }
 
 /// The first page, with the newest albums and the artists.
-struct ListenNowPage {
+struct ListenNowPage implements col.Cloner<ListenNowPage> {
     Root sit.Box
     hero sinty.MediaHero
     recent sinty.MediaShelf
@@ -43,7 +43,7 @@ struct ListenNowPage {
 
     fn source(self) Option<mediasources.MediaSource> {
         cells.Read<listenState, Option<mediasources.MediaSource>>(self.state, fn(state listenState) Option<mediasources.MediaSource> {
-            keptSource(state.source)
+            cells.Kept<mediasources.MediaSource>(state.source)
         })
     }
 
@@ -103,7 +103,7 @@ struct ListenNowPage {
         self.recent.Box.SetVisible(albums.Len() > 0)
         self.artists.Box.SetVisible(people.Len() > 0)
         self.state.Edit(fn(&state listenState) void capture(hero, albums, people) {
-            state.hero = keptItem(hero)
+            state.hero = cells.Kept<mediasources.MediaItem>(hero)
             state.recent = col.CloneVec(albums)
             state.artists = col.CloneVec(people)
         })
@@ -121,7 +121,7 @@ struct ListenNowPage {
 
     fn playHero(self, shuffle bool) void {
         const album = cells.Read<listenState, Option<mediasources.MediaItem>>(self.state,
-            fn(state listenState) Option<mediasources.MediaItem> { keptItem(state.hero) }) else { return }
+            fn(state listenState) Option<mediasources.MediaItem> { cells.Kept<mediasources.MediaItem>(state.hero) }) else { return }
         const source = self.source() else { return }
         if !source.CanBrowse() return
         const page = self.Clone()
@@ -142,20 +142,6 @@ struct ListenNowPage {
 fn freshToken() concurrent.Cancellation {
     const source = concurrent.NewCancellationSource()
     source.Token()
-}
-
-fn keptSource(source Option<mediasources.MediaSource>) Option<mediasources.MediaSource> {
-    match source {
-        Some(found): .Some(found.Clone())
-        None: .None
-    }
-}
-
-fn keptItem(item Option<mediasources.MediaItem>) Option<mediasources.MediaItem> {
-    match item {
-        Some(found): .Some(found.Clone())
-        None: .None
-    }
 }
 
 fn itemOf(items col.Vec<mediasources.MediaItem>, at i32) Option<mediasources.MediaItem> {
@@ -184,14 +170,14 @@ fn ShowArt(art sinty.MediaArt, url String) void {
     if url == "" return
     match CachedArtwork(url) {
         Some(texture): {
-            art.SetPaintable(.Some(texture))
+            art.SetPaintable(.Some(texture.AsPaintable()))
             return
         }
         None: {}
     }
     LoadArtwork(url, fn(loaded Option<sit.Texture>) void capture(art) {
         match loaded {
-            Some(texture): { art.SetPaintable(.Some(texture)) }
+            Some(texture): { art.SetPaintable(.Some(texture.AsPaintable())) }
             None: {}
         }
     })

@@ -28,7 +28,7 @@ struct binState {
 }
 
 /// The sidebar with the places of the library, the sources and the services.
-struct MediaBin {
+struct MediaBin implements col.Cloner<MediaBin> {
     Sidebar sinty.AppSidebar
     library sit.Box
     sources sit.Box

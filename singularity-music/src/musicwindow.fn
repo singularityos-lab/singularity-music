@@ -73,7 +73,7 @@ struct windowBubbles {
 }
 
 /// The main window: the library, the player and everything that plays.
-struct MusicWindow {
+struct MusicWindow implements col.Cloner<MusicWindow> {
     App sinty.AppWindow
     host sinty.AppHost
     root sit.Stack
@@ -113,7 +113,7 @@ struct MusicWindow {
     /// A setting that is on or off, with the value to use when it does not exist.
     fn setting(self, key String, fallback bool) bool {
         const settings = self.settings else { return fallback }
-        if !settings.HasKey(key) return fallback
+        if !gio.SchemaHasKey("dev.sinty.music", key) return fallback
         settings.GetBoolean(key)
     }
 
@@ -129,10 +129,7 @@ struct MusicWindow {
 
     fn mini(self) Option<MiniPlayer> {
         cells.Read<windowState, Option<MiniPlayer>>(self.state, fn(state windowState) Option<MiniPlayer> {
-            match state.mini {
-                Some(found): .Some(found.Clone())
-                None: .None
-            }
+            cells.Kept<MiniPlayer>(state.mini)
         })
     }
 
@@ -140,21 +137,18 @@ struct MusicWindow {
 
     fn spotifyPage(self) Option<SpotifyPage> {
         cells.Read<windowState, Option<SpotifyPage>>(self.state, fn(state windowState) Option<SpotifyPage> {
-            match state.spotifyPage {
-                Some(found): .Some(found.Clone())
-                None: .None
-            }
+            cells.Kept<SpotifyPage>(state.spotifyPage)
         })
     }
 
     fn isolated(self) Option<music.RemoteBackend> {
         cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
-            keptBackend(state.isolated)
+            cells.Kept<music.RemoteBackend>(state.isolated)
         })
     }
 
     fn isolatedTrack(self) Option<music.TrackInfo> {
-        cells.Read<windowState, Option<music.TrackInfo>>(self.state, fn(state windowState) Option<music.TrackInfo> { keptTrack(state.isolatedTrack) })
+        cells.Read<windowState, Option<music.TrackInfo>>(self.state, fn(state windowState) Option<music.TrackInfo> { cells.Kept<music.TrackInfo>(state.isolatedTrack) })
     }
 
     /// Tells whether a device of a service plays, instead of this computer.
@@ -372,7 +366,7 @@ struct MusicWindow {
             var uris = texts.NewList()
             while true {
                 const uri = files.PopFront() else { break }
-                uris.Append(uri)
+                uris.Append(text.Copy(uri))
             }
             window.OpenUris(uris)
         })
@@ -462,13 +456,6 @@ fn repeatNumber(name String) i32 {
     0
 }
 
-fn keptBackend(backend Option<music.RemoteBackend>) Option<music.RemoteBackend> {
-    match backend {
-        Some(found): .Some(found.Clone())
-        None: .None
-    }
-}
-
 fn sameTrack(first Option<music.TrackInfo>, second music.TrackInfo) bool {
     cells.Peek<music.TrackInfo, bool>(first, false, fn(track music.TrackInfo) bool capture(second) { track.Same(second) })
 }
@@ -530,7 +517,7 @@ fn NewMusicWindow(host sinty.AppHost, library music.MusicLibrary) MusicWindow {
     const lyrics = NewLyricsView()
     const lyricsPane = sinty.NewDetailPane(nowPlaying.Root)
     lyricsPane.SetPanelWidth(280)
-    lyricsPane.SetPanel(lyrics.Root)
+    lyricsPane.SetPanel(.Some(lyrics.Root.AsWidget()))
     discard root.AddNamed(lyricsPane.Widget, "player")
 
     const pressed = cells.NewSignal<String>()
@@ -546,13 +533,14 @@ fn NewMusicWindow(host sinty.AppHost, library music.MusicLibrary) MusicWindow {
     root.SetVisibleChildName("browse")
     app.SetContent(root)
 
+    const backend = local.Player.Clone()
     const window = MusicWindow {
         App = app host = host root = root main = pages bin = bin browse = browse listenNow = listenNow welcome = welcome
         transport = transport nowPlaying = nowPlaying lyrics = lyrics lyricsPane = lyricsPane bubbles = bubbles local = local
         Queue = music.NewPlaylist() mpris = NewMprisExporter() settings = settings sourceHost = sourceHost plugins = plugins
         sources = mediasources.NewSourceRegistry(sourceHost, .Some(plugins.Clone())) library = library.Clone()
         localSource = music.NewLocalSource(library) bridge = music.NewSpotifyBridge()
-        state = cells.NewCell<windowState>(freshWindowState(local.Player))
+        state = cells.NewCell<windowState>(freshWindowState(backend))
     }
     const chooser = window.Clone()
     discard opening.Connect(fn() void capture($chooser) { chooser.OpenFiles() })
@@ -743,16 +731,16 @@ methods MusicWindow {
         const uri = track.Uri()
         var addresses = texts.NewList()
         if text.StartsWith(uri, "file://") {
-            addresses.Append(uri)
+            addresses.Append(text.Copy(uri))
             return .Some(services.ShareContentForFiles(addresses))
         }
         const link = track.ExternalUrl()
         if link != "" {
-            addresses.Append(link)
+            addresses.Append(text.Copy(link))
             return .Some(services.ShareContentForUris(addresses, track.Title()))
         }
         if uri == "" return .None
-        addresses.Append(uri)
+        addresses.Append(text.Copy(uri))
         .Some(services.ShareContentForUris(addresses, track.Title()))
     }
 }
@@ -766,4 +754,3 @@ fn oneText(value String) texts.List {
     list.Append(text.Copy(value))
     list
 }
-

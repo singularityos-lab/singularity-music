@@ -100,10 +100,15 @@ fn readArtwork(url String, agent String) Option<sinty.ScaledImage> {
     request.Limit = 16777216
     if agent != "" { request.SetHeader("User-Agent", agent) }
     const answer = sinty.ExchangeHttp(request) else { return .None }
-    if answer.Status != 200 || answer.Data.Len() == 0 return .None
+    if answer.Status != 200 || isEmpty(answer.Data) return .None
     discard gio.MkdirWithParents(artworkFolder(), 448)
     gio.FileSetContents(path, answer.Data) else { return .None }
     scaledArtwork(answer.Data)
+}
+
+fn isEmpty(data bytes.Bytes) bool {
+    const size = data.Len() else { 0 }
+    size == 0
 }
 
 fn scaledFile(path String) Option<sinty.ScaledImage> {

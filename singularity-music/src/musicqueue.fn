@@ -1,6 +1,7 @@
 package main
 
 import music
+import sinty
 import sinty.cells as cells
 import sit
 import std.format
@@ -32,7 +33,7 @@ methods MusicWindow {
         if self.queuePopover().IsNone() { self.buildQueue(target) }
         const open = self.queuePopover() else { return }
         const place = target.AsWidget()
-        if open.parent.Id() != place.Id() {
+        if sinty.WidgetKey(open.parent) != sinty.WidgetKey(place) {
             open.popover.Unparent()
             open.popover.SetParent(target)
             self.state.Edit(fn(&state windowState) void capture(open, place) {

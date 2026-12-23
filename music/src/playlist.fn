@@ -1,6 +1,7 @@
 package music
 
 import sinty.cells as cells
+import sinty.collections as col
 import sit.gio as gio
 import std.text
 import texts
@@ -19,7 +20,7 @@ struct queueState {
 }
 
 /// The songs that play one after the other. Every handle reaches the same queue.
-struct Playlist {
+struct Playlist implements col.Cloner<Playlist> {
     tracks cells.List<TrackInfo>
     state cells.Cell<queueState>
     TrackAdded cells.Signal<TrackInfo>

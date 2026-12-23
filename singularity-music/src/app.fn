@@ -1,0 +1,320 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+struct appState {
+    window Option<MusicWindow>
+    library Option<music.MusicLibrary>
+    styled bool
+}
+
+@threadlocal
+var opened appState = appState { window = .None library = .None styled = false }
+
+/// The songs of the Music folder, read once for the window and the desktop search.
+fn Library() music.MusicLibrary {
+    const known = opened.With(fn(state appState) Option<music.MusicLibrary> {
+        cells.Kept<music.MusicLibrary>(state.library)
+    })
+    match known {
+        Some(found): { return found }
+        None: {}
+    }
+    const library = music.OpenMusicLibrary()
+    opened.Edit(fn(&state appState) void capture(library) { state.library = .Some(library.Clone()) })
+    library
+}
+
+/// The window, while it is open.
+fn OpenedWindow() Option<MusicWindow> {
+    opened.With(fn(state appState) Option<MusicWindow> {
+        cells.Kept<MusicWindow>(state.window)
+    })
+}
+
+fn makeWindow(host sinty.AppHost) MusicWindow {
+    const first = opened.Edit(fn(&state appState) bool {
+        const styled = state.styled
+        state.styled = true
+        !styled
+    })
+    if first { LoadStyle() }
+    const window = NewMusicWindow(host, Library())
+    opened.Edit(fn(&state appState) void capture(window) { state.window = .Some(window.Clone()) })
+    window
+}
+
+/// Shows the window and gives it.
+fn ShowWindow(host sinty.AppHost) MusicWindow {
+    const window = match OpenedWindow() {
+        Some(found): found
+        None: makeWindow(host)
+    }
+    window.App.Present()
+    window
+}
+
+fn PlayAddresses(host sinty.AppHost, uris texts.List, replacing bool) void {
+    const window = ShowWindow(host)
+    if replacing { window.PlayUris(uris) } else { window.OpenUris(uris) }
+}
+
+/// Plays all the songs of the Music folder in a new order.
+fn shuffleAll(host sinty.AppHost) void {
+    host.Hold()
+    const library = Library()
+    library.Refresh(fn() void capture(host) {
+        var songs = col.NewVec<String>()
+        Library().All().Each(fn(_at i32, track music.LibraryTrack) void capture(&songs) { songs.Push(track.Uri()) })
+        var uris = texts.NewList()
+        while songs.Len() > 0 { uris.Append(songs.RemoveAt(gio.RandomIntRange(0, songs.Len()))) }
+        if uris.Len() > 0 { PlayAddresses(host, uris, true) } else { discard ShowWindow(host) }
+        host.Release()
+    })
+}
+
+struct musicApp implements sinty.AppState<musicApp> {
+    host sinty.AppHost
+    /// The action asked for on the command line, empty for none.
+    wanted String
+
+    fn Startup(&self, host sinty.AppHost) void {
+        discard self.host
+        host.Application.SetMenubar(musicMenu())
+        InstallIntents(host)
+        addActions(host)
+        addAccels(host.Application)
+        ExportCollab(host)
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        if arguments.Contains("--open-files") { self.wanted = "open-files" }
+        if arguments.Contains("--shuffle-all") { self.wanted = "shuffle-all" }
+        const rest = arguments.Without("--shuffle-all")
+        sinty.CommandLineRequest(rest.Without("--open-files"), directory)
+    }
+
+    fn HasSearch(self) bool { true }
+
+    fn Search(&self, call sinty.SearchCall) void {
+        const host = self.host
+        if call.Method == "LaunchSearch" { discard ShowWindow(host) }
+        AnswerSearch(Library(), call, fn(uris texts.List, replacing bool) void capture(host) { PlayAddresses(host, uris, replacing) })
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<musicApp> {
+        discard self.host
+        if sinty.IsServiceRequest(request) return sinty.ServicePlan<musicApp>("music-1")
+        var plan = sinty.NewStartupPlan<musicApp>(.Structured)
+        plan.Version = "music-1"
+        var shell = sinty.MainTask<musicApp>("window", .Shell,
+            fn(&app musicApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+                const window = app.present()
+                context.SetWindow(.Some(window.App.Window))
+                .Ok
+            })
+        shell.Reaches(.ShellReady)
+        if !sinty.IsOpenRequest(request) {
+            shell.Reaches(.ContentReady)
+            shell.Reaches(.Interactive)
+            plan.Add($shell)
+            return plan
+        }
+        plan.Add($shell)
+        const files = request.Files()
+        var opening = sinty.MainTask<musicApp>("open-file", .Content,
+            fn(&app musicApp, context sinty.StartupContext) Result<void, sinty.StartupError> capture($files) {
+                discard context.Cancelled()
+                PlayAddresses(app.host, files, false)
+                .Ok
+            })
+        opening.DependsOn("window")
+        opening.Reaches(.ContentReady)
+        opening.Reaches(.Interactive)
+        plan.Add($opening)
+        plan
+    }
+
+    /// Shows the window and runs what the command line asked for.
+    fn present(&self) MusicWindow {
+        const wanted = replace self.wanted with ""
+        const window = ShowWindow(self.host)
+        if wanted == "shuffle-all" { shuffleAll(self.host) }
+        if wanted == "open-files" { window.OpenFiles() }
+        window
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        if sinty.IsOpenRequest(request) {
+            PlayAddresses(self.host, request.Files(), false)
+        } else {
+            discard self.present()
+        }
+    }
+
+    fn Shutdown(&self) void {
+        discard self.host
+        DropCollab()
+        cells.Look<MusicWindow>(OpenedWindow(), fn(window MusicWindow) void { window.Release() })
+        opened.Edit(fn(&state appState) void { state.window = .None })
+    }
+
+    fn PrepareMove(&self) Result<void, sinty.MigrationError> {
+        discard self.host
+        const remote = cells.Peek<MusicWindow, bool>(OpenedWindow(), false, fn(window MusicWindow) bool { window.IsolatedActive() })
+        if remote return .Err(sinty.MigrationError { Failure = .Unsupported Message = tr("Spotify plays on the selected device, not here") })
+        .Ok
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        discard self.host
+        var model = sinty.NewVariantBuilder("a{sv}")
+        model.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard self.host
+        discard model
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        discard self.host
+        const open = OpenedWindow() else { return "" }
+        const key = sinty.WidgetKey(window)
+        if sinty.WidgetKey(open.App.Window) == key return "music"
+        const mini = cells.Peek<MiniPlayer, String>(open.mini(), "", fn(found MiniPlayer) String { sinty.WidgetKey(found.Window) })
+        const kind = if mini == key { "mini" } else { "" }
+        kind
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        discard self.host
+        discard window
+        const open = OpenedWindow() else {
+            var nothing = sinty.NewVariantBuilder("a{sv}")
+            return nothing.End()
+        }
+        open.SaveMove()
+    }
+
+    fn MigrationFiles(&self) texts.List {
+        discard self.host
+        const open = OpenedWindow() else { return texts.NewList() }
+        open.MoveFiles()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "music" && kind != "mini" return .None
+        cells.Look<MusicWindow>(OpenedWindow(), fn(older MusicWindow) void {
+            older.Release()
+            older.App.Window.Destroy()
+        })
+        const window = makeWindow(self.host)
+        window.RestoreMove(data)
+        if kind == "mini" {
+            match window.MiniWindow() {
+                Some(mini): { return mini.Window.AsWindow() }
+                None: {}
+            }
+        }
+        window.App.Window.AsWindow()
+    }
+}
+
+fn addActions(host sinty.AppHost) void {
+    discard host.AddCommand("quit", fn() void {
+        const window = OpenedWindow() else { return }
+        cells.Look<MiniPlayer>(window.mini(), fn(mini MiniPlayer) void { mini.Window.Close() })
+        window.App.Window.Close()
+    })
+    discard host.AddCommand("settings", fn() void {
+        if !sinty.OpenAppSettings("dev.sinty.music") { gio.Warning("singularity-music", "Failed to open settings: the desktop does not answer") }
+    })
+    discard host.AddCommand("shuffle-all", fn() void capture(host) { shuffleAll(host) })
+    discard host.AddCommand("open-files", fn() void capture(host) { ShowWindow(host).OpenFiles() })
+}
+
+fn addAccels(application sinty.Application) void {
+    application.SetAccels("app.quit", ["<Control>q"])
+    application.SetAccels("app.settings", ["<Control>comma"])
+    application.SetAccels("win.open", ["<Control>o"])
+    application.SetAccels("win.close", ["<Control>w"])
+    application.SetAccels("win.play-pause", ["<Control>space"])
+    application.SetAccels("win.stop", ["<Control>period"])
+    application.SetAccels("win.previous", ["<Control>Left"])
+    application.SetAccels("win.next", ["<Control>Right"])
+    application.SetAccels("win.skip-back", ["<Control><Shift>Left"])
+    application.SetAccels("win.skip-forward", ["<Control><Shift>Right"])
+    application.SetAccels("win.volume-up", ["<Control>Up"])
+    application.SetAccels("win.volume-down", ["<Control>Down"])
+    application.SetAccels("win.mute", ["<Control>m"])
+    application.SetAccels("win.playlist", ["<Control>l"])
+    application.SetAccels("win.find", ["<Control>f"])
+    application.SetAccels("win.library", ["<Control>1"])
+    application.SetAccels("win.now-playing", ["<Control>2"])
+    application.SetAccels("win.lyrics", ["<Control>y"])
+}
+
+fn line(label String, command String) sinty.MenuLine { sinty.NewMenuLine(label, command) }
+
+fn musicMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    const file = sit.NewMenu()
+    file.AppendSection(.None, sinty.MenuOf([line(tr("Open Files…"), "win.open")]))
+    file.AppendSection(.None, sinty.MenuOf([line(tr("Share…"), "win.share")]))
+    file.AppendSection(.None, sinty.MenuOf([line(tr("Close Window"), "win.close"), line(tr("Quit"), "app.quit")]))
+    menu.AppendSubmenu(.Some(tr("File")), file)
+    const editing = sit.NewMenu()
+    editing.AppendSection(.None, sinty.MenuOf([line(tr("Clear Queue"), "win.clear-playlist")]))
+    editing.AppendSection(.None, sinty.MenuOf([line(tr("Settings"), "app.settings")]))
+    menu.AppendSubmenu(.Some(tr("Edit")), editing)
+    const shown = sit.NewMenu()
+    shown.AppendSection(.None, sinty.MenuOf([
+        line(tr("Library"), "win.library"), line(tr("Now Playing"), "win.now-playing"), line(tr("Lyrics"), "win.lyrics")
+    ]))
+    shown.AppendSection(.None, sinty.MenuOf([line(tr("Queue"), "win.playlist"), line(tr("Mini Player"), "win.mini-player")]))
+    shown.AppendSection(.None, sinty.MenuOf([line(tr("Search"), "win.find")]))
+    menu.AppendSubmenu(.Some(tr("View")), shown)
+    menu.AppendSubmenu(.Some(tr("Playback")), playbackMenu())
+    menu
+}
+
+fn playbackMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    menu.AppendSection(.None, sinty.MenuOf([line(tr("Play or Pause"), "win.play-pause"), line(tr("Stop"), "win.stop")]))
+    menu.AppendSection(.None, sinty.MenuOf([
+        line(tr("Previous"), "win.previous"), line(tr("Next"), "win.next"), line(tr("Skip Back 10 Seconds"), "win.skip-back"),
+        line(tr("Skip Forward 10 Seconds"), "win.skip-forward")
+    ]))
+    const modes = sinty.MenuOf([line(tr("Shuffle"), "win.shuffle")])
+    modes.AppendSubmenu(.Some(tr("Repeat")), sinty.MenuOf([
+        line(tr("Off"), "win.repeat::none"), line(tr("Repeat All"), "win.repeat::all"), line(tr("Repeat One"), "win.repeat::one")
+    ]))
+    menu.AppendSection(.None, modes)
+    menu.AppendSection(.None, sinty.MenuOf([
+        line(tr("Volume Up"), "win.volume-up"), line(tr("Volume Down"), "win.volume-down"), line(tr("Mute"), "win.mute")
+    ]))
+    menu
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-music", i18n.ProgramLocaleDirectory())
+    var options = sinty.NewAppOptions("singularity-music")
+    options.Add("shuffle-all", "", tr("Shuffle all the songs in the Music folder"), "")
+    options.Add("open-files", "", tr("Choose files to play"), "")
+    match options.Settle(args) {
+        Some(status): { return status }
+        None: {}
+    }
+    sinty.RunApp<musicApp>("dev.sinty.music", "singularity-music", tr("Music"), true, args,
+        fn(host sinty.AppHost) musicApp { musicApp { host = host wanted = "" } })
+}

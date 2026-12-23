@@ -206,13 +206,15 @@ test "the local source lists, searches and plays the library" {
     const found = askPage(source, "", "tide")
     expect(found.Items.Len() == 1 && itemAt(found, 0).Title == "Low Tide")
     const tide = itemAt(found, 0)
-    var uri = ""
-    source.Resolve(tide, idle(), fn(result Result<mediasources.Playback, mediasources.MediaProblem>) void capture(&uri) {
+    const heard = cells.NewCell<String>("")
+    const answer = heard.Clone()
+    source.Resolve(tide, idle(), fn(result Result<mediasources.Playback, mediasources.MediaProblem>) void capture($answer) {
         match result {
-            Ok(playback): { uri = text.Copy(playback.Uri) }
+            Ok(playback): { answer.Edit(fn(&kept String) void capture(playback) { kept = text.Copy(playback.Uri) }) }
             Err(_): {}
         }
     })
+    const uri = heard.With(fn(kept String) String { text.Copy(kept) })
     expect(text.StartsWith(uri, "file://") && text.EndsWith(uri, "Low%20Tide.ogg"))
     const track = TrackFromItem(tide)
     expect(!track.Resolved() && track.SourceId() == "local" && track.Artist() == "Northfield Quartet")

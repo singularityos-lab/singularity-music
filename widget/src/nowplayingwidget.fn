@@ -1,0 +1,408 @@
+package musicwidget
+
+import reals
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn words(message String) String { gio.Dgettext("singularity-music", message) }
+
+fn sizes() col.Vec<sinty.WidgetSize> {
+    var list = col.NewVec<sinty.WidgetSize>()
+    list.Push(sinty.NewWidgetSize(1, 1))
+    list.Push(sinty.NewWidgetSize(1, 2))
+    list.Push(sinty.NewWidgetSize(2, 1))
+    list.Push(sinty.NewWidgetSize(2, 2))
+    list
+}
+
+/// Offers the player that is running to the overview.
+fn NowPlayingProvider() sinty.OverviewWidgetProvider {
+    sinty.NewOverviewWidgetProvider("music.now-playing", "dev.sinty.music", words("Now Playing"), "audio-x-generic-symbolic", sizes(),
+        fn(_instance String, size sinty.WidgetSize, $config Option<sinty.Variant>) sit.WidgetRef {
+            discard config
+            newCard(size)
+        },
+        fn(_instance String) void {},
+        fn(_instance String) bool { false })
+}
+
+struct cardMemory {
+    tick u32
+    art String
+}
+
+struct playerCard implements col.Cloner<playerCard> {
+    root sit.Box
+    pages sit.Stack
+    cover sit.Picture
+    coverIcon sit.Image
+    coverPages sit.Stack
+    appIcon sit.Image
+    appName sit.Label
+    players sit.MenuButton
+    title sit.Label
+    artist sit.Label
+    previous sit.Button
+    play sit.Button
+    next sit.Button
+    progress sit.ProgressBar
+    memory cells.Cell<cardMemory>
+
+    fn Clone(self) playerCard {
+        playerCard {
+            root = self.root pages = self.pages cover = self.cover coverIcon = self.coverIcon coverPages = self.coverPages
+            appIcon = self.appIcon appName = self.appName players = self.players title = self.title artist = self.artist
+            previous = self.previous play = self.play next = self.next progress = self.progress memory = self.memory.Clone()
+        }
+    }
+
+    fn update(self) void {
+        const player = currentPlayer() else {
+            self.pages.SetVisibleChildName("empty")
+            self.stopTick()
+            return
+        }
+        self.pages.SetVisibleChildName("player")
+        self.title.SetLabel(if player.title != "" { text.Copy(player.title) } else { text.Copy(player.identity) })
+        const second = if player.artist != "" { text.Copy(player.artist) } else { text.Copy(player.album) }
+        self.artist.SetLabel(second)
+        self.artist.SetVisible(second != "")
+        self.appName.SetLabel(player.identity)
+        self.showIcon(playerIcon(player))
+        const playing = player.status == "Playing"
+        self.play.SetIconName(if playing { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" })
+        self.play.SetTooltipText(if playing { words("Pause") } else { words("Play") })
+        self.previous.SetSensitive(player.canPrevious)
+        self.next.SetSensitive(player.canNext)
+        self.coverPages.SetTooltipText(texts.Replace(words("Show %s"), "%s", player.identity))
+        self.updatePlayers()
+        self.loadArt(player.artUrl)
+        if playing && self.progress.GetParent().IsSome() { self.startTick() } else { self.stopTick() }
+        self.tick()
+    }
+
+    fn showIcon(self, icon Option<gio.Icon>) void {
+        match icon {
+            Some(found): {
+                match gio.IconCopy(found) {
+                    Some(small): { self.appIcon.SetFromGicon($small) }
+                    None: {}
+                }
+                match gio.IconCopy(found) {
+                    Some(large): { self.coverIcon.SetFromGicon($large) }
+                    None: {}
+                }
+            }
+            None: {
+                self.appIcon.SetFromIconName("audio-x-generic-symbolic")
+                self.coverIcon.SetFromIconName("dev.sinty.music")
+            }
+        }
+    }
+
+    fn updatePlayers(self) void {
+        const all = allPlayers()
+        self.players.SetVisible(all.Len() > 1)
+        if all.Len() < 2 return
+        const list = sit.NewBox(.Vertical, 2)
+        const popover = sit.NewPopover()
+        all.Each(fn(_at i32, player playerFacts) void capture(list, popover) {
+            const button = sit.NewButtonWithLabel(player.identity)
+            button.AddCssClass("flat")
+            const name = text.Copy(player.busName)
+            discard button.OnClicked(fn() void capture($name, popover) {
+                popover.Popdown()
+                pinPlayer(name)
+            })
+            list.Append(button)
+        })
+        popover.SetChild(list)
+        self.players.SetPopover(popover)
+    }
+
+    fn startTick(self) void {
+        if cells.Read<cardMemory, bool>(self.memory, fn(memory cardMemory) bool { memory.tick != 0 }) return
+        const card = self.Clone()
+        const id = sit.AddTimeoutSeconds(sit.PriorityDefault(), 1, fn() bool capture($card) {
+            card.tick()
+            true
+        })
+        self.memory.Edit(fn(&memory cardMemory) void capture(id) { memory.tick = id })
+    }
+
+    fn stopTick(self) void {
+        const id = cells.Change<cardMemory, u32>(self.memory, fn(&memory cardMemory) u32 { replace memory.tick with 0 })
+        if id != 0 { sit.RemoveSource(id) }
+    }
+
+    fn tick(self) void {
+        const player = currentPlayer() else {
+            self.progress.SetVisible(false)
+            return
+        }
+        const length = player.length
+        if length <= 0 || self.progress.GetParent().IsNone() {
+            self.progress.SetVisible(false)
+            return
+        }
+        self.progress.SetVisible(true)
+        const progress = self.progress
+        askPosition(player, fn(position i64) void capture(progress, length) {
+            if progress.IsAlive() { progress.SetFraction(reals.Clamped(reals.Of(position) / reals.Of(length), 0.0, 1.0)) }
+        })
+    }
+
+    fn loadArt(self, url String) void {
+        const same = cells.Change<cardMemory, bool>(self.memory, fn(&memory cardMemory) bool capture(url) {
+            const kept = text.Equal(memory.art, url)
+            memory.art = text.Copy(url)
+            kept
+        })
+        if same return
+        if url == "" {
+            self.coverPages.SetVisibleChildName("icon")
+            return
+        }
+        const address = text.Copy(url)
+        const asked = text.Copy(url)
+        const card = self.Clone()
+        discard sinty.RunWithResult<artAnswer>(
+            fn() artAnswer capture($address) { readArt(address) },
+            fn(answer artAnswer) void capture($card, $asked) {
+                const newest = cells.Read<cardMemory, bool>(card.memory, fn(memory cardMemory) bool capture(asked) { text.Equal(memory.art, asked) })
+                if newest && card.root.IsAlive() { card.showArt(answer) }
+            }
+        )
+    }
+
+    fn showArt(self, answer artAnswer) void {
+        if answer.refused return
+        const texture = textureOf(answer.image) else {
+            self.coverPages.SetVisibleChildName("icon")
+            return
+        }
+        self.cover.SetPaintable(texture)
+        self.coverPages.SetVisibleChildName("art")
+    }
+}
+
+fn textureOf(image Option<sinty.ScaledImage>) Option<sit.Texture> {
+    match image {
+        Some(found): {
+            const texture = sinty.ScaledImageTexture(found) else { return .None }
+            .Some(texture)
+        }
+        None: .None
+    }
+}
+
+/// A downloaded picture; refused when the server answered with something else.
+struct artAnswer {
+    image Option<sinty.ScaledImage>
+    refused bool
+}
+
+/// Reads a picture from a file or a web address. Blocks.
+fn readArt(url String) artAnswer {
+    const nothing = artAnswer { image = .None refused = false }
+    if !text.StartsWith(url, "http://") && !text.StartsWith(url, "https://") {
+        const file = gio.FilenameFromUri(url) else { return nothing }
+        const data = gio.FileGetContents(file.Filename) else { return nothing }
+        const read = sinty.DecodeScaledImage(data, 512, 512) else { return nothing }
+        return artAnswer { image = .Some(read) refused = false }
+    }
+    var request = sinty.NewHttpCall("GET", url)
+    request.TimeoutSeconds = 10
+    request.Limit = 16777216
+    const answer = sinty.ExchangeHttp(request) else { return nothing }
+    if answer.Status != 200 return artAnswer { image = .None refused = true }
+    const read = sinty.DecodeScaledImage(answer.Data, 512, 512) else { return nothing }
+    artAnswer { image = .Some(read) refused = false }
+}
+
+fn playerIcon(player playerFacts) Option<gio.Icon> {
+    const info = playerApp(player) else { return .None }
+    info.GetIcon()
+}
+
+fn sideLabel(class String) sit.Label {
+    const label = sit.NewLabel("")
+    label.AddCssClass(class)
+    label.SetEllipsize(.End)
+    label.SetXalign(0.0)
+    label
+}
+
+fn control(icon String, tooltip String, method String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.SetTooltipText(tooltip)
+    button.SetValign(.Center)
+    const wanted = text.Copy(method)
+    discard button.OnClicked(fn() void capture($wanted) {
+        const player = currentPlayer() else { return }
+        commandPlayer(player, playerInterface(), wanted)
+    })
+    button
+}
+
+fn newCard(size sinty.WidgetSize) sit.WidgetRef {
+    const root = sit.NewBox(.Vertical, 0)
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    root.SetOverflow(.Hidden)
+    root.AddCssClass("media-player-card")
+    const pages = sit.NewStack()
+    pages.SetHexpand(true)
+    pages.SetVexpand(true)
+    pages.SetTransitionType(.Crossfade)
+    const card = playerCard {
+        root = root pages = pages cover = sit.NewPicture() coverIcon = sit.NewImage() coverPages = sit.NewStack() appIcon = sit.NewImage()
+        appName = sideLabel("caption") players = sit.NewMenuButton() title = sideLabel("heading") artist = sideLabel("caption")
+        previous = control("media-skip-backward-symbolic", words("Previous"), "Previous")
+        play = control("media-playback-start-symbolic", words("Play"), "PlayPause")
+        next = control("media-skip-forward-symbolic", words("Next"), "Next") progress = sit.NewProgressBar()
+        memory = cells.NewCell<cardMemory>(cardMemory { tick = 0 art = "" })
+    }
+    discard pages.AddNamed(emptyPage(size.W == 1 && size.H == 1), "empty")
+    prepareParts(card)
+    if size.W == 1 && size.H == 1 {
+        discard pages.AddNamed(compactPage(card), "player")
+    } else {
+        discard pages.AddNamed(playerPage(card, size), "player")
+    }
+    root.Append(pages)
+    startSource()
+    const updated = card.Clone()
+    const signal = sourceChanged()
+    const watch = signal.Connect(fn() void capture($updated) { if updated.root.IsAlive() { updated.update() } })
+    card.update()
+    const gone = card.Clone()
+    discard root.OnDestroy(fn() void capture($gone, $signal, watch) {
+        signal.Disconnect(watch)
+        gone.stopTick()
+    })
+    root.AsWidget()
+}
+
+fn emptyPage(compact bool) sit.Box {
+    const box = sit.NewBox(.Vertical, 8)
+    box.SetHalign(.Center)
+    box.SetValign(.Center)
+    const icon = sit.NewImageFromIconName("dev.sinty.music")
+    icon.SetPixelSize(if compact { 48 } else { 56 })
+    box.Append(icon)
+    if compact {
+        icon.SetTooltipText(words("Nothing playing"))
+        const click = sit.NewGestureClick()
+        discard click.OnReleased(fn(_presses i32, _x f64, _y f64) void { openMusic() })
+        box.AddController(click)
+        return box
+    }
+    const label = sit.NewLabel(words("Nothing playing"))
+    label.AddCssClass("heading")
+    box.Append(label)
+    const open = sit.NewButtonWithLabel(words("Open Music"))
+    open.AddCssClass("suggested-action")
+    open.SetHalign(.Center)
+    discard open.OnClicked(fn() void { openMusic() })
+    box.Append(open)
+    box
+}
+
+fn openMusic() void {
+    const info = gio.NewDesktopAppInfo("dev.sinty.music.desktop") else { return }
+    launchApp(info)
+}
+
+fn prepareParts(card playerCard) void {
+    card.cover.SetContentFit(.Cover)
+    card.cover.SetCanShrink(true)
+    card.cover.AddCssClass("overview-photo")
+    card.cover.SetOverflow(.Hidden)
+    card.coverIcon.SetPixelSize(64)
+    const pages = card.coverPages
+    discard pages.AddNamed(card.coverIcon, "icon")
+    discard pages.AddNamed(card.cover, "art")
+    pages.SetHexpand(true)
+    pages.SetVexpand(true)
+    pages.SetTooltipText(words("Show the player"))
+    pages.SetCursorFromName("pointer")
+    const click = sit.NewGestureClick()
+    discard click.OnReleased(fn(_presses i32, _x f64, _y f64) void {
+        const player = currentPlayer() else { return }
+        raisePlayer(player)
+    })
+    pages.AddController(click)
+    card.appIcon.SetPixelSize(16)
+    card.appName.AddCssClass("dim-label")
+    card.appName.SetHexpand(true)
+    card.artist.AddCssClass("dim-label")
+    card.players.SetIconName("view-more-horizontal-symbolic")
+    card.players.AddCssClass("flat")
+    card.players.SetTooltipText(words("Choose a player"))
+    card.players.SetVisible(false)
+    card.play.RemoveCssClass("flat")
+    card.play.AddCssClass("circular-button")
+    card.progress.SetHexpand(true)
+}
+
+fn compactPage(card playerCard) sit.Overlay {
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(card.coverPages)
+    card.play.SetHalign(.End)
+    card.play.SetValign(.End)
+    card.play.SetMarginEnd(8)
+    card.play.SetMarginBottom(8)
+    overlay.AddOverlay(card.play)
+    overlay
+}
+
+fn playerPage(card playerCard, size sinty.WidgetSize) sit.Box {
+    const lines = sit.NewBox(.Vertical, 2)
+    lines.Append(card.title)
+    lines.Append(card.artist)
+    const controls = sit.NewBox(.Horizontal, 4)
+    controls.SetHalign(.Center)
+    controls.SetValign(.Center)
+    controls.Append(card.previous)
+    controls.Append(card.play)
+    controls.Append(card.next)
+    const box = sit.NewBox(.Vertical, 8)
+    box.SetMarginStart(14)
+    box.SetMarginEnd(14)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(12)
+    if size.W >= 2 && size.H == 1 {
+        card.coverPages.SetHexpand(false)
+        card.coverPages.SetSizeRequest(76, 76)
+        card.coverPages.SetValign(.Center)
+        const right = sit.NewBox(.Vertical, 6)
+        right.SetHexpand(true)
+        right.SetValign(.Center)
+        right.Append(lines)
+        controls.SetHalign(.Start)
+        right.Append(controls)
+        const row = sit.NewBox(.Horizontal, 12)
+        row.SetVexpand(true)
+        row.Append(card.coverPages)
+        row.Append(right)
+        box.Append(row)
+        return box
+    }
+    const header = sit.NewBox(.Horizontal, 6)
+    header.Append(card.appIcon)
+    header.Append(card.appName)
+    header.Append(card.players)
+    box.Append(header)
+    box.Append(card.coverPages)
+    box.Append(lines)
+    if size.H >= 2 && size.W >= 2 { box.Append(card.progress) }
+    box.Append(controls)
+    box
+}

@@ -33,12 +33,15 @@ struct albumGroup implements col.Cloner<albumGroup> {
         latest
     }
 
-    fn artist(self) String { col.At(self.tracks, 0).Artist }
+    fn artist(self) String {
+        const first = col.At(self.tracks, 0)
+        text.Copy(first.Artist)
+    }
 
     fn title(self) String {
-        const name = col.At(self.tracks, 0).Album
-        if name != "" return name
-        tr("Unknown Album")
+        const first = col.At(self.tracks, 0)
+        const name = if first.Album != "" { text.Copy(first.Album) } else { tr("Unknown Album") }
+        name
     }
 }
 
@@ -48,7 +51,7 @@ struct artistGroup implements col.Cloner<artistGroup> {
     albums texts.List
 
     fn Clone(self) artistGroup {
-        artistGroup { name = text.Copy(self.name) order = text.Copy(self.order) albums = self.albums.Clone() }
+        artistGroup { name = text.Copy(self.name) order = text.Copy(self.order) albums = texts.Split(texts.Join(self.albums, "\n"), 10) }
     }
 }
 

@@ -1,0 +1,328 @@
+package main
+
+import music
+import reals
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.json as json
+import sinty.numeric as num
+import sit.gio as gio
+import std.format
+import std.json as tree
+import std.text
+import texts
+
+/// Why a request of the agent is turned down.
+struct refusal {
+    failure sinty.IntentFailure
+    message String
+}
+
+/// The songs a request looks for, all in lower case.
+struct songFilter {
+    words texts.List
+    artist String
+    album String
+}
+
+fn refuse(failure sinty.IntentFailure, message String) refusal { refusal { failure = failure message = text.Copy(message) } }
+
+fn answerWith(call sinty.AgentCall, result Result<String, refusal>) void {
+    match result {
+        Ok(data): { sinty.ReplyIntent(call, data) }
+        Err(problem): { sinty.FailIntent(call, problem.failure, problem.message) }
+    }
+}
+
+fn argumentsOf(call sinty.AgentCall) json.Members {
+    const parsed = tree.Parse(call.Arguments) else { return json.NewMembers() }
+    match parsed {
+        Object(found): json.MembersOf($found)
+        _: json.NewMembers()
+    }
+}
+
+fn hasArgument(call sinty.AgentCall, key String) bool { argumentsOf(call).Has(key) }
+
+fn flagArgument(call sinty.AgentCall, key String) bool { argumentsOf(call).BoolOr(key, false) }
+
+fn textArgument(call sinty.AgentCall, key String) String {
+    var fields = argumentsOf(call)
+    const value = fields.Take(key) else { return "" }
+    const found = json.TextOf(value) else { return "" }
+    found
+}
+
+fn realArgument(call sinty.AgentCall, key String) f64 {
+    var fields = argumentsOf(call)
+    const value = fields.Take(key) else { return 0.0 }
+    json.DoubleOf(value)
+}
+
+fn wholeArgument(call sinty.AgentCall, key String) i32 { sinty.TruncateToInt(realArgument(call, key)) }
+
+fn textsArgument(call sinty.AgentCall, key String) texts.List {
+    var found = texts.NewList()
+    var fields = argumentsOf(call)
+    const value = fields.Take(key) else { return found }
+    match value {
+        Array(items): {
+            var rest = items
+            while true {
+                const item = rest.PopFront() else { break }
+                found.Append(cells.OrEmpty(json.TextOf(item)))
+            }
+        }
+        _: {}
+    }
+    found
+}
+
+fn addText(&writer json.Writer, name String, value String) void {
+    writer.SetMemberName(name)
+    writer.AddStringValue(value)
+}
+
+fn addWhole(&writer json.Writer, name String, value i32) void {
+    writer.SetMemberName(name)
+    writer.AddIntValue(i64.From(value))
+}
+
+fn addReal(&writer json.Writer, name String, value f64) void {
+    writer.SetMemberName(name)
+    writer.AddDoubleValue(value)
+}
+
+fn addFlag(&writer json.Writer, name String, value bool) void {
+    writer.SetMemberName(name)
+    writer.AddBooleanValue(value)
+}
+
+/// Nanoseconds as seconds with one decimal.
+fn tenths(time i64) f64 { if time <= 0 { 0.0 } else { num.Round(reals.Of(time) / 100000000.0) / 10.0 } }
+
+fn addTrack(&writer json.Writer, track music.TrackInfo, index i32) void {
+    writer.BeginObject()
+    addText(&writer, "title", track.Title())
+    addText(&writer, "artist", track.Artist())
+    addText(&writer, "album", track.Album())
+    addText(&writer, "uri", track.Uri())
+    if track.Duration() > 0 { addReal(&writer, "duration", tenths(track.Duration())) }
+    if index >= 0 { addWhole(&writer, "index", index) }
+    writer.EndObject()
+}
+
+fn statusText(window MusicWindow) String {
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    addFlag(&writer, "playing", window.Playing())
+    match window.PlayingTrack() {
+        Some(track): {
+            writer.SetMemberName("track")
+            addTrack(&writer, track, -1)
+            addReal(&writer, "position", tenths(window.Position()))
+            addReal(&writer, "duration", tenths(window.Duration()))
+        }
+        None: {}
+    }
+    addFlag(&writer, "shuffle", window.Queue.Shuffle())
+    addText(&writer, "repeat", repeatName(window.RepeatMode()))
+    addReal(&writer, "volume", num.Round(window.Volume() * 100.0) / 100.0)
+    addWhole(&writer, "current_index", window.Queue.CurrentIndex())
+    writer.SetMemberName("queue")
+    writer.BeginArray()
+    var at = 0
+    while at < window.Queue.Count() {
+        match window.Queue.GetTrack(at) {
+            Some(track): { addTrack(&writer, track, at) }
+            None: {}
+        }
+        at += 1
+    }
+    writer.EndArray()
+    writer.EndObject()
+    writer.Text()
+}
+
+fn filterOf(call sinty.AgentCall) songFilter {
+    var words = texts.NewList()
+    const query = gio.Utf8Casefold(textArgument(call, "query"))
+    const parts = texts.Split(query, 32)
+    var at = 0
+    while at < parts.Len() {
+        const word = texts.Trim(parts.At(at))
+        if word != "" { words.Append(text.Copy(word)) }
+        at += 1
+    }
+    songFilter { words = words artist = gio.Utf8Casefold(textArgument(call, "artist")) album = gio.Utf8Casefold(textArgument(call, "album")) }
+}
+
+fn passes(track music.LibraryTrack, filter songFilter) bool {
+    if filter.artist != "" && !text.Contains(gio.Utf8Casefold(track.Artist), filter.artist) return false
+    if filter.album != "" && !text.Contains(gio.Utf8Casefold(track.Album), filter.album) return false
+    matchesTerms(track.Title + " " + track.Artist + " " + track.Album + " " + gio.PathBasename(track.Path), filter.words)
+}
+
+fn compareFound(first music.LibraryTrack, second music.LibraryTrack) i32 {
+    const artist = cells.CompareTexts(gio.Utf8Casefold(first.Artist), gio.Utf8Casefold(second.Artist))
+    if artist != 0 return artist
+    const album = cells.CompareTexts(gio.Utf8Casefold(first.Album), gio.Utf8Casefold(second.Album))
+    if album != 0 return album
+    if first.Number != second.Number return first.Number - second.Number
+    cells.CompareTexts(first.Path, second.Path)
+}
+
+fn wantedSongs(call sinty.AgentCall) col.Vec<music.LibraryTrack> {
+    const filter = filterOf(call)
+    var found = col.NewVec<music.LibraryTrack>()
+    Library().All().Each(fn(_at i32, track music.LibraryTrack) void capture(&found, filter) { if passes(track, filter) { found.Push(track.Clone()) } })
+    found.Sort(fn(first music.LibraryTrack, second music.LibraryTrack) i32 { compareFound(first, second) })
+    found
+}
+
+fn searchLimit(call sinty.AgentCall) i32 {
+    if !hasArgument(call, "limit") return 50
+    num.ClampInt(wholeArgument(call, "limit"), 1, 500)
+}
+
+fn searchText(call sinty.AgentCall) String {
+    const found = wantedSongs(call)
+    const limit = searchLimit(call)
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    addWhole(&writer, "total", found.Len())
+    writer.SetMemberName("tracks")
+    writer.BeginArray()
+    var at = 0
+    while at < found.Len() && at < limit {
+        const track = col.At(found, at)
+        at += 1
+        writer.BeginObject()
+        addText(&writer, "title", track.Title)
+        addText(&writer, "artist", track.Artist)
+        addText(&writer, "album", track.Album)
+        addWhole(&writer, "number", track.Number)
+        addText(&writer, "path", track.Path)
+        writer.EndObject()
+    }
+    writer.EndArray()
+    writer.EndObject()
+    writer.Text()
+}
+
+/// The addresses of the songs a request wants to hear.
+fn wantedAddresses(call sinty.AgentCall) Result<texts.List, refusal> {
+    var uris = texts.NewList()
+    if hasArgument(call, "paths") {
+        const paths = textsArgument(call, "paths")
+        var at = 0
+        while at < paths.Len() {
+            const path = paths.At(at)
+            at += 1
+            if !gio.FileTest(path, gio.FileTestIsRegular()) return .Err(refuse(.NotFound, path + " does not exist"))
+            uris.Append(gio.FilenameToUri(path))
+        }
+        if uris.Len() == 0 return .Err(refuse(.InvalidArgument, "paths is empty"))
+        return .Ok(uris)
+    }
+    if !hasArgument(call, "query") && !hasArgument(call, "artist") && !hasArgument(call, "album") {
+        return .Err(refuse(.InvalidArgument, "give paths, or words, an artist or an album to look for"))
+    }
+    wantedSongs(call).Each(fn(_at i32, track music.LibraryTrack) void capture(&uris) { uris.Append(track.Uri()) })
+    if uris.Len() == 0 return .Err(refuse(.NotFound, "no song in the library matches"))
+    .Ok(uris)
+}
+
+fn playWanted(host sinty.AppHost, call sinty.AgentCall) Result<String, refusal> {
+    match wantedAddresses(call) {
+        Ok(uris): {
+            const window = ShowWindow(host)
+            if hasArgument(call, "shuffle") { window.SetShuffle(flagArgument(call, "shuffle")) }
+            if flagArgument(call, "enqueue") { window.OpenUris(uris) } else { window.PlayUris(uris) }
+            .Ok(statusText(window))
+        }
+        Err(problem): .Err(problem)
+    }
+}
+
+fn control(host sinty.AppHost, call sinty.AgentCall) Result<String, refusal> {
+    const verb = textArgument(call, "action")
+    if !texts.Split("play,pause,toggle,stop,next,previous,seek", 44).Contains(verb) return .Err(refuse(.InvalidArgument, "unknown action " + verb))
+    const window = ShowWindow(host)
+    if verb != "stop" && window.PlayingTrack().IsNone() return .Err(refuse(.Failed, "nothing is in the queue"))
+    if verb == "play" { window.SetPlaying(true) }
+    if verb == "pause" { window.SetPlaying(false) }
+    if verb == "toggle" { window.SetPlaying(!window.Playing()) }
+    if verb == "stop" { window.StopPlayback() }
+    if verb == "next" { window.NextTrack() }
+    if verb == "previous" { window.PreviousTrack() }
+    if verb == "seek" {
+        if !hasArgument(call, "position") return .Err(refuse(.InvalidArgument, "seek needs a position in seconds"))
+        window.SeekTo(num.LongOfReal(realArgument(call, "position") * 1000000000.0))
+    }
+    .Ok(statusText(window))
+}
+
+fn changeQueue(host sinty.AppHost, call sinty.AgentCall) Result<String, refusal> {
+    const window = ShowWindow(host)
+    if flagArgument(call, "clear") {
+        window.Queue.Clear()
+        return .Ok(statusText(window))
+    }
+    const playing = hasArgument(call, "play")
+    if !playing && !hasArgument(call, "remove") return .Err(refuse(.InvalidArgument, "give play, remove or clear"))
+    const index = wholeArgument(call, if playing { "play" } else { "remove" })
+    if index < 0 || index >= window.Queue.Count() return .Err(refuse(.NotFound, "the queue has no song at " + format.I32(index)))
+    if playing { window.PlayIndex(index) } else { window.Queue.RemoveAt(index) }
+    .Ok(statusText(window))
+}
+
+fn changeMode(host sinty.AppHost, call sinty.AgentCall) Result<String, refusal> {
+    const window = ShowWindow(host)
+    if hasArgument(call, "repeat") {
+        const wanted = textArgument(call, "repeat")
+        const mode = repeatNumber(wanted)
+        if repeatName(mode) != wanted return .Err(refuse(.InvalidArgument, "unknown repeat mode " + wanted))
+        window.SetRepeatMode(mode)
+    }
+    if hasArgument(call, "shuffle") { window.SetShuffle(flagArgument(call, "shuffle")) }
+    if hasArgument(call, "volume") { window.SetVolume(realArgument(call, "volume")) }
+    .Ok(statusText(window))
+}
+
+/// Answers once the library was read.
+fn whenRead(host sinty.AppHost, call sinty.AgentCall, $answer fn(sinty.AgentCall) void) void {
+    host.Hold()
+    const kept = sinty.KeepAgentCall(call)
+    Library().Settle(fn() void capture(host, $kept, $answer) {
+        answer(kept)
+        host.Release()
+    })
+}
+
+/// Offers the player to the agent of the desktop.
+fn InstallIntents(host sinty.AppHost) void {
+    host.AddIntent("music_status", "Read what is playing: the current song, position, shuffle, repeat, volume and the play queue.",
+        "{\"type\":\"object\",\"properties\":{}}",
+        .Read, fn(call sinty.AgentCall) void capture(host) { sinty.ReplyIntent(call, statusText(ShowWindow(host))) })
+    host.AddIntent("music_search", "Search the songs in the Music folder by words, artist or album. Without filters it lists the library.",
+        "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"artist\":{\"type\":\"string\"},\"album\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}}}",
+        .Read, fn(call sinty.AgentCall) void capture(host) {
+            whenRead(host, call, fn(kept sinty.AgentCall) void { sinty.ReplyIntent(kept, searchText(kept)) })
+        })
+    host.AddIntent("music_play", "Play songs: files by path, or the songs of the library that match words, artist or album. Replaces the queue unless enqueue is true.",
+        "{\"type\":\"object\",\"properties\":{\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"query\":{\"type\":\"string\"},\"artist\":{\"type\":\"string\"},\"album\":{\"type\":\"string\"},\"shuffle\":{\"type\":\"boolean\"},\"enqueue\":{\"type\":\"boolean\"}}}",
+        .Undoable, fn(call sinty.AgentCall) void capture(host) {
+            whenRead(host, call, fn(kept sinty.AgentCall) void capture(host) { answerWith(kept, playWanted(host, kept)) })
+        })
+    host.AddIntent("music_control", "Control playback: play, pause, toggle, stop, next, previous, or seek to a position in seconds.",
+        "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"play\",\"pause\",\"toggle\",\"stop\",\"next\",\"previous\",\"seek\"]},\"position\":{\"type\":\"number\"}},\"required\":[\"action\"]}",
+        .Undoable, fn(call sinty.AgentCall) void capture(host) { answerWith(call, control(host, call)) })
+    host.AddIntent("music_queue", "Play the song at a position of the queue, remove it, or clear the whole queue.",
+        "{\"type\":\"object\",\"properties\":{\"play\":{\"type\":\"integer\"},\"remove\":{\"type\":\"integer\"},\"clear\":{\"type\":\"boolean\"}}}",
+        .Undoable, fn(call sinty.AgentCall) void capture(host) { answerWith(call, changeQueue(host, call)) })
+    host.AddIntent("music_mode", "Change shuffle, repeat (none, all, one) and the volume from 0 to 1.",
+        "{\"type\":\"object\",\"properties\":{\"shuffle\":{\"type\":\"boolean\"},\"repeat\":{\"type\":\"string\",\"enum\":[\"none\",\"all\",\"one\"]},\"volume\":{\"type\":\"number\"}}}",
+        .Undoable, fn(call sinty.AgentCall) void capture(host) { answerWith(call, changeMode(host, call)) })
+}

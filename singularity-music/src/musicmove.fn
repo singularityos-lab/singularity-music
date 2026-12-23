@@ -1,0 +1,213 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.mediasources as mediasources
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// Moving the window to another device: what it packs and how it is rebuilt.
+methods MusicWindow {
+    fn SaveMove(self) sinty.Variant {
+        var fields = sinty.NewVariantBuilder("a{sv}")
+        fields.AddEntry("queue", self.packQueue())
+        fields.AddEntry("current", sinty.VariantInt32(self.Queue.CurrentIndex()))
+        const cue = cells.Read<windowState, cueState>(self.state, fn(state windowState) cueState {
+            cueState { track = .None position = state.cue.position play = state.cue.play pending = state.cue.pending }
+        })
+        const here = if self.Queue.CurrentTrack().IsSome() { self.Position() } else { 0 }
+        fields.AddEntry("playing", sinty.VariantBool(if cue.pending { cue.play } else { self.Playing() }))
+        fields.AddEntry("position", sinty.VariantInt64(if cue.pending { cue.position } else { here }))
+        fields.AddEntry("shuffle", sinty.VariantBool(self.Queue.Shuffle()))
+        fields.AddEntry("repeat", sinty.VariantInt32(self.RepeatMode()))
+        fields.AddEntry("volume", sinty.VariantDouble(self.Volume()))
+        fields.AddEntry("lyrics", sinty.VariantBool(self.lyricsPane.RevealPanel()))
+        fields.AddEntry("mini", sinty.VariantBool(self.miniMode()))
+        fields.AddEntry("root", sinty.VariantText(self.root.GetVisibleChildName()))
+        fields.AddEntry("source", sinty.VariantText(self.browseSource()))
+        fields.AddEntry("bin", sinty.VariantText(self.bin.Active()))
+        fields.AddEntry("levels", packLevels(self.browse.Levels()))
+        fields.End()
+    }
+
+    fn packQueue(self) sinty.Variant {
+        var tracks = sinty.NewVariantBuilder("a(ssssxsssssb)")
+        var at = 0
+        while at < self.Queue.Count() {
+            const track = self.Queue.GetTrack(at) else { break }
+            at += 1
+            var fields = sinty.NewVariantBuilder("(ssssxsssssb)")
+            fields.Add(sinty.VariantText(portableUri(track.Uri())))
+            fields.Add(sinty.VariantText(track.Title()))
+            fields.Add(sinty.VariantText(track.Artist()))
+            fields.Add(sinty.VariantText(track.Album()))
+            fields.Add(sinty.VariantInt64(track.Duration()))
+            fields.Add(sinty.VariantText(track.SourceId()))
+            fields.Add(sinty.VariantText(portableItem(track.SourceId(), track.ItemId())))
+            fields.Add(sinty.VariantText(track.ExternalUrl()))
+            fields.Add(sinty.VariantText(track.Attribution()))
+            fields.Add(sinty.VariantText(track.ImageUrl()))
+            fields.Add(sinty.VariantBool(track.Resolved()))
+            tracks.Add(fields.End())
+        }
+        tracks.End()
+    }
+
+    fn RestoreMove(self, data sinty.Variant) void {
+        match data.Lookup("volume") {
+            Some(volume): { self.SetVolume(volume.Double()) }
+            None: {}
+        }
+        match data.Lookup("shuffle") {
+            Some(shuffle): { self.SetShuffle(shuffle.Bool()) }
+            None: {}
+        }
+        match data.Lookup("repeat") {
+            Some(repeat): { self.SetRepeatMode(repeat.Int32()) }
+            None: {}
+        }
+        match data.Lookup("queue") {
+            Some(queue): { self.unpackQueue(queue, data) }
+            None: {}
+        }
+        match data.Lookup("lyrics") {
+            Some(lyrics): { if lyrics.Bool() != self.lyricsPane.RevealPanel() { self.toggleLyrics() } }
+            None: {}
+        }
+        match data.Lookup("levels") {
+            Some(levels): { self.browse.RestoreLevels(unpackLevels(levels, self.sources)) }
+            None: {}
+        }
+        self.restorePlace(data)
+    }
+
+    fn unpackQueue(self, queue sinty.Variant, data sinty.Variant) void {
+        self.Queue.Clear()
+        var at = 0
+        while at < queue.Len() {
+            self.Queue.AddTrack(unpackTrack(queue.At(at)))
+            at += 1
+        }
+        const current = cells.Peek<sinty.Variant, i32>(data.Lookup("current"), -1, fn(value sinty.Variant) i32 { value.Int32() })
+        const track = self.Queue.GetTrack(current) else { return }
+        const position = cells.Peek<sinty.Variant, i64>(data.Lookup("position"), 0, fn(value sinty.Variant) i64 { value.Int64() })
+        self.setCue(track, position, data.LookupBool("playing", false))
+        self.playTrack(self.Queue.PlayIndex(current))
+    }
+
+    fn restorePlace(self, data sinty.Variant) void {
+        const source = data.LookupText("source", self.browseSource())
+        if source == SpotifySection() { self.navigate(source, "", "") }
+        if source == "listen" || source == "now" || self.sources.Find(source).IsSome() { self.setBrowseSource(source) }
+        match data.Lookup("bin") {
+            Some(bin): { self.bin.SetActive(bin.Text()) }
+            None: {}
+        }
+        self.updateWelcome()
+        if data.LookupText("root", "browse") == "player" { self.showPlayer() } else { self.showRoot("browse") }
+        if data.LookupBool("mini", self.miniMode()) != self.miniMode() { self.toggleMini() }
+    }
+
+    /// The files of the queue, as paths that mean the same on another device.
+    fn MoveFiles(self) texts.List {
+        var found = texts.NewList()
+        var at = 0
+        while at < self.Queue.Count() {
+            const track = self.Queue.GetTrack(at) else { break }
+            at += 1
+            const uri = track.Uri()
+            if !text.StartsWith(uri, "file://") continue
+            const path = portableUri(uri)
+            if !found.Contains(path) { found.Append(text.Copy(path)) }
+        }
+        found
+    }
+}
+
+fn packLevels(levels col.Vec<BrowseLevel>) sinty.Variant {
+    var packed = sinty.NewVariantBuilder("a(sbssbsd)")
+    levels.Each(fn(_at i32, level BrowseLevel) void capture(&packed) {
+        var fields = sinty.NewVariantBuilder("(sbssbsd)")
+        fields.Add(sinty.VariantText(level.Source.Id()))
+        fields.Add(sinty.VariantBool(level.Node != ""))
+        fields.Add(sinty.VariantText(level.Node))
+        fields.Add(sinty.VariantText(level.Title))
+        fields.Add(sinty.VariantBool(level.Query != ""))
+        fields.Add(sinty.VariantText(level.Query))
+        fields.Add(sinty.VariantDouble(level.Scroll))
+        packed.Add(fields.End())
+    })
+    packed.End()
+}
+
+/// The levels of the browse page, or none when one of their sources is missing here.
+fn unpackLevels(levels sinty.Variant, sources mediasources.SourceRegistry) col.Vec<BrowseLevel> {
+    var restored = col.NewVec<BrowseLevel>()
+    var at = 0
+    while at < levels.Len() {
+        const saved = levels.At(at)
+        at += 1
+        const source = sources.Find(saved.At(0).Text()) else { return col.NewVec<BrowseLevel>() }
+        const node = if saved.At(1).Bool() { saved.At(2).Text() } else { "" }
+        const query = if saved.At(4).Bool() { saved.At(5).Text() } else { "" }
+        var level = NewBrowseLevel(source, node, saved.At(3).Text(), query)
+        level.Scroll = saved.At(6).Double()
+        restored.Push($level)
+    }
+    restored
+}
+
+fn unpackTrack(entry sinty.Variant) music.TrackInfo {
+    const track = music.NewTrackInfo()
+    const sourceId = entry.At(5).Text()
+    track.Edit(fn(&facts music.TrackFacts) void capture(entry, sourceId) {
+        facts.Uri = localUri(entry.At(0).Text())
+        facts.Title = entry.At(1).Text()
+        facts.Artist = entry.At(2).Text()
+        facts.Album = entry.At(3).Text()
+        facts.Duration = entry.At(4).Int64()
+        facts.SourceId = text.Copy(sourceId)
+        facts.ItemId = localItem(sourceId, entry.At(6).Text())
+        facts.ExternalUrl = entry.At(7).Text()
+        facts.Attribution = entry.At(8).Text()
+        facts.ImageUrl = entry.At(9).Text()
+        facts.Resolved = entry.At(10).Bool()
+    })
+    if sourceId == "" return track
+    var item = track.ToItem()
+    item.ImageUrl = track.ImageUrl()
+    item.ExternalUrl = track.ExternalUrl()
+    item.Attribution = track.Attribution()
+    var kept Option<mediasources.MediaItem> = .Some($item)
+    const remote = sourceId != music.LocalId()
+    track.Edit(fn(&facts music.TrackFacts) void capture(&kept, remote) {
+        facts.Item = replace kept with .None
+        if remote { facts.Resolved = false }
+    })
+    track
+}
+
+fn portableUri(uri String) String {
+    if !text.StartsWith(uri, "file://") return text.Copy(uri)
+    const file = gio.FilenameFromUri(uri) else { return text.Copy(uri) }
+    sinty.MigrationPortablePath(file.Filename)
+}
+
+fn localUri(portable String) String {
+    if portable == "" || text.Contains(portable, "://") return text.Copy(portable)
+    gio.FilenameToUri(sinty.MigrationLocalPath(portable))
+}
+
+fn portableItem(sourceId String, itemId String) String {
+    if sourceId != music.LocalId() || !text.StartsWith(itemId, "track:/") return text.Copy(itemId)
+    "track:" + sinty.MigrationPortablePath(cells.Substring(itemId, 6, -1))
+}
+
+fn localItem(sourceId String, itemId String) String {
+    if sourceId != music.LocalId() || !text.StartsWith(itemId, "track:") return text.Copy(itemId)
+    "track:" + sinty.MigrationLocalPath(cells.Substring(itemId, 6, -1))
+}

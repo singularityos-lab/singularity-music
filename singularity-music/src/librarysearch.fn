@@ -1,0 +1,183 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+/// Answers the desktop search with the albums, artists and songs of the Music folder.
+fn AnswerSearch(library music.MusicLibrary, call sinty.SearchCall, play fn(texts.List, bool) void) void {
+    const method = text.Copy(call.Method)
+    if method == "GetInitialResultSet" {
+        firstResults(library, call)
+        return
+    }
+    if method == "GetSubsearchResultSet" {
+        sinty.ReplySearchResults(call, FindInLibrary(library, call.Terms))
+        return
+    }
+    if method == "GetResultMetas" {
+        replyMetas(library, call)
+        return
+    }
+    if method == "ActivateResult" || (method == "ActivateAction" && call.Action == "enqueue") {
+        const uris = addressesOf(library, call.Id)
+        if uris.Len() > 0 { play(uris, method == "ActivateResult") }
+    }
+    sinty.ReplySearchDone(call)
+}
+
+struct waitingCall { call Option<sinty.SearchCall> }
+
+/// Answers once the library is read, or with what is known after a while.
+fn firstResults(library music.MusicLibrary, call sinty.SearchCall) void {
+    if letterCount(call.Terms) < 2 {
+        sinty.ReplySearchResults(call, texts.NewList())
+        return
+    }
+    const waiting = cells.NewCell<waitingCall>(waitingCall { call = .Some(sinty.KeepSearchCall(call)) })
+    const known = library.Clone()
+    const slow = waiting.Clone()
+    discard sit.AddTimeout(sit.PriorityDefault(), 1800, fn() bool capture($known, $slow) {
+        answerWaiting(known, slow)
+        false
+    })
+    const read = library.Clone()
+    library.Refresh(fn() void capture($read, $waiting) { answerWaiting(read, waiting) })
+}
+
+fn answerWaiting(library music.MusicLibrary, waiting cells.Cell<waitingCall>) void {
+    const pending = cells.Change<waitingCall, Option<sinty.SearchCall>>(waiting, fn(&held waitingCall) Option<sinty.SearchCall> {
+        replace held.call with .None
+    })
+    match pending {
+        Some(call): { sinty.ReplySearchResults(call, FindInLibrary(library, call.Terms)) }
+        None: {}
+    }
+}
+
+fn letterCount(terms texts.List) u64 {
+    var count u64 = 0
+    var at = 0
+    while at < terms.Len() {
+        const term = terms.At(at)
+        at += 1
+        var offset u64 = 0
+        while offset < text.ByteLen(term) {
+            const rune = texts.RuneAt(term, offset)
+            offset += rune.Width
+            count += 1
+        }
+    }
+    count
+}
+
+fn matchesTerms(haystack String, terms texts.List) bool {
+    const folded = gio.Utf8Casefold(haystack)
+    var at = 0
+    while at < terms.Len() {
+        if !text.Contains(folded, gio.Utf8Casefold(terms.At(at))) return false
+        at += 1
+    }
+    true
+}
+
+/// Orders songs by album, then by their number.
+fn CompareTracks(first music.LibraryTrack, second music.LibraryTrack) i32 {
+    const album = cells.CompareTexts(first.AlbumKey(), second.AlbumKey())
+    if album != 0 return album
+    if first.Number != second.Number return first.Number - second.Number
+    cells.CompareTexts(first.Path, second.Path)
+}
+
+/// The names of the albums, artists and songs that have all the words, at most 20.
+fn FindInLibrary(library music.MusicLibrary, terms texts.List) texts.List {
+    var artists = col.NewVec<String>()
+    var albums = col.NewVec<String>()
+    var songs = col.NewVec<music.LibraryTrack>()
+    var known = col.NewMap<bool>()
+    library.All().Each(fn(_at i32, track music.LibraryTrack) void capture(&artists, &albums, &songs, &known, terms) {
+        const artist = "r:" + track.Artist
+        if track.Artist != "" && !known.Has(artist) && matchesTerms(track.Artist, terms) {
+            known.Set(artist, true)
+            artists.Push(text.Copy(artist))
+        }
+        const album = "a:" + track.AlbumKey()
+        if !known.Has(album) && matchesTerms(track.Album + " " + track.Artist, terms) {
+            known.Set(album, true)
+            albums.Push(text.Copy(album))
+        }
+        if matchesTerms(track.Title + " " + track.Artist + " " + track.Album, terms) { songs.Push(track.Clone()) }
+    })
+    albums.Sort(fn(first String, second String) i32 { cells.CompareTexts(first, second) })
+    artists.Sort(fn(first String, second String) i32 { cells.CompareTexts(first, second) })
+    songs.Sort(fn(first music.LibraryTrack, second music.LibraryTrack) i32 { CompareTracks(first, second) })
+    var ids = texts.NewList()
+    albums.Each(fn(_at i32, id String) void capture(&ids) { if ids.Len() < 20 { ids.Append(text.Copy(id)) } })
+    artists.Each(fn(_at i32, id String) void capture(&ids) { if ids.Len() < 20 { ids.Append(text.Copy(id)) } })
+    songs.Each(fn(_at i32, track music.LibraryTrack) void capture(&ids) { if ids.Len() < 20 { ids.Append("t:" + track.Path) } })
+    ids
+}
+
+/// The songs a result stands for, in the order they play.
+fn TracksOf(library music.MusicLibrary, id String) col.Vec<music.LibraryTrack> {
+    var found = col.NewVec<music.LibraryTrack>()
+    const key = cells.Substring(id, 2, -1)
+    library.All().Each(fn(_at i32, track music.LibraryTrack) void capture(&found, id, key) {
+        const mine = (text.StartsWith(id, "t:") && text.Equal(track.Path, key)) ||
+            (text.StartsWith(id, "a:") && track.AlbumKey() == key) || (text.StartsWith(id, "r:") && text.Equal(track.Artist, key))
+        if mine { found.Push(track.Clone()) }
+    })
+    found.Sort(fn(first music.LibraryTrack, second music.LibraryTrack) i32 { CompareTracks(first, second) })
+    found
+}
+
+fn addressesOf(library music.MusicLibrary, id String) texts.List {
+    var uris = texts.NewList()
+    TracksOf(library, id).Each(fn(_at i32, track music.LibraryTrack) void capture(&uris) { uris.Append(track.Uri()) })
+    uris
+}
+
+fn songCount(count i32) String { i18n.Fill1(trN("%d song", "%d songs", count), format.I32(count)) }
+
+fn metaOf(id String, tracks col.Vec<music.LibraryTrack>) sinty.SearchMeta {
+    const first = col.At(tracks, 0)
+    if text.StartsWith(id, "t:") {
+        const line = if first.Artist != "" && first.Album != "" { first.Artist + ", " + first.Album } else { first.Artist + first.Album }
+        return sinty.SearchMeta { Id = text.Copy(id) Name = text.Copy(first.Title) Description = line Icon = "" Score = 1.0 }
+    }
+    if text.StartsWith(id, "a:") {
+        const count = songCount(tracks.Len())
+        const line = if first.Artist != "" { i18n.Fill2(tr("Album by %s, %s"), first.Artist, count) } else { i18n.Fill1(tr("Album, %s"), count) }
+        return sinty.SearchMeta { Id = text.Copy(id) Name = text.Copy(first.Album) Description = line Icon = "" Score = 3.0 }
+    }
+    var albums = col.NewMap<bool>()
+    tracks.Each(fn(_at i32, track music.LibraryTrack) void capture(&albums) { albums.Set(track.Album, true) })
+    const line = i18n.Fill1(trN("Artist, %d album", "Artist, %d albums", albums.Len()), format.I32(albums.Len()))
+    sinty.SearchMeta { Id = text.Copy(id) Name = text.Copy(first.Artist) Description = line Icon = "" Score = 2.0 }
+}
+
+fn replyMetas(library music.MusicLibrary, call sinty.SearchCall) void {
+    var metas = sinty.NewSearchMetas()
+    var at = 0
+    while at < call.Ids.Len() {
+        const id = call.Ids.At(at)
+        at += 1
+        const tracks = TracksOf(library, id)
+        if tracks.Len() == 0 continue
+        var cover = ""
+        tracks.Each(fn(_index i32, track music.LibraryTrack) void capture(&cover) { if cover == "" { cover = text.Copy(track.Cover) } })
+        var details = sinty.NewSearchMetaDetails()
+        if cover != "" { details.Icon = .Some(.File(cover)) }
+        var actions = sinty.NewSearchActions()
+        actions.Add("enqueue", tr("Add to Playlist"), "list-add-symbolic")
+        metas.AddDetailed(metaOf(id, tracks), $details, &actions)
+    }
+    sinty.ReplySearchMetas(call, &metas)
+}

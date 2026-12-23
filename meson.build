@@ -1,4 +1,4 @@
-project('singularity-music', ['vala', 'c'],
+project('singularity-music', 'c',
   version: '0.1.0',
   meson_version: '>= 0.59.0'
 )
@@ -7,78 +7,115 @@ i18n = import('i18n')
 add_project_arguments('-DGETTEXT_PACKAGE="singularity-music"', language: 'c')
 subdir('po')
 
-gnome = import('gnome')
-cc    = meson.get_compiler('c')
+foundation_binary = get_option('foundation_binary')
 
-gtk_dep         = dependency('sit-1')
-gee_dep         = dependency('gee-0.8')
-gst_dep         = dependency('gstreamer-1.0')
-gst_tag_dep     = dependency('gstreamer-tag-1.0')
-gst_pbutils_dep = dependency('gstreamer-pbutils-1.0')
-soup_dep        = dependency('libsoup-3.0')
-math_dep        = cc.find_library('m')
+if get_option('legacy_vala')
+  add_languages('vala', native: false)
 
-libsingularity_dep = dependency('singularity-1.0',
-  fallback: ['libsingularity', 'libsingularity_dep']
-)
+  gnome = import('gnome')
+  cc    = meson.get_compiler('c')
 
-if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
-  libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
-  add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  gtk_dep         = dependency('sit-1')
+  gee_dep         = dependency('gee-0.8')
+  gst_dep         = dependency('gstreamer-1.0')
+  gst_tag_dep     = dependency('gstreamer-tag-1.0')
+  gst_pbutils_dep = dependency('gstreamer-pbutils-1.0')
+  soup_dep        = dependency('libsoup-3.0')
+  math_dep        = cc.find_library('m')
+
+  libsingularity_dep = dependency('singularity-1.0',
+    fallback: ['libsingularity', 'libsingularity_dep']
+  )
+
+  if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
+    libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
+    add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  endif
+
+  subdir('legacy/ui')
+
+  resources = gnome.compile_resources(
+    'singularity-music-resources',
+    'legacy/resources/dev.sinty.music.gresource.xml',
+    source_dir: [meson.current_source_dir(), meson.current_build_dir() / 'legacy'],
+    dependencies: now_playing_ui
+  )
+
+  sources = files(
+    'legacy/src/main.vala',
+    'legacy/src/agent_intents.vala',
+    'legacy/src/music_window.vala',
+    'legacy/src/collab_bus.vala',
+    'legacy/src/now_playing_page.vala',
+    'legacy/src/mpris_exporter.vala',
+    'legacy/src/mini_player.vala',
+    'legacy/src/gst_audio_player.vala',
+    'legacy/src/playlist.vala',
+    'legacy/src/track_info.vala',
+    'legacy/src/library_search.vala',
+    'legacy/src/music_library.vala',
+    'legacy/src/player_backend.vala',
+    'legacy/src/remote_backend.vala',
+    'legacy/src/artwork.vala',
+    'legacy/src/control_strip.vala',
+    'legacy/src/media_bin.vala',
+    'legacy/src/browse_page.vala',
+    'legacy/src/listen_now_page.vala',
+    'legacy/src/lyrics_view.vala',
+    'legacy/src/spotify_page.vala',
+    'legacy/src/pipe_player.vala',
+    'legacy/src/sources/local_source.vala',
+    'legacy/src/sources/spotify_bridge.vala',
+  )
+
+  executable('singularity-music',
+    sources + [resources],
+    vala_args: ['--pkg', 'posix'],
+    dependencies: [gtk_dep, gee_dep, gst_dep, gst_tag_dep, gst_pbutils_dep, soup_dep, dependency('gio-unix-2.0'), math_dep, libsingularity_dep],
+    install: true
+  )
+
+  shared_module('singularity-music-widget',
+    files('legacy/now_playing_widget.vala'),
+    dependencies: [gtk_dep, soup_dep, gee_dep, dependency('gio-unix-2.0'), libsingularity_dep],
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'widgets'
+  )
+  install_data('widget/dev.sinty.music.now-playing.widget',
+    install_dir: get_option('datadir') / 'singularity' / 'widgets'
+  )
+
+  sources_test = executable('music-sources-test',
+    files('legacy/tests/sources_test.vala', 'legacy/src/music_library.vala', 'legacy/src/track_info.vala', 'legacy/src/player_backend.vala',
+          'legacy/src/remote_backend.vala', 'legacy/src/sources/local_source.vala', 'legacy/src/pipe_player.vala'),
+    dependencies: [gtk_dep, gee_dep, gst_dep, gst_tag_dep, gst_pbutils_dep, soup_dep, math_dep, libsingularity_dep],
+    vala_args: ['--pkg', 'posix'],
+  )
+  test('music-sources', sources_test, env: ['XDG_CACHE_HOME=' + meson.current_build_dir() / 'test-cache', 'GSETTINGS_BACKEND=memory'], timeout: 120)
+
+  bridge_test = executable('music-bridge-test',
+    files('legacy/tests/bridge_test.vala', 'legacy/src/sources/spotify_bridge.vala'),
+    dependencies: [gtk_dep, gee_dep, dependency('gio-unix-2.0')],
+  )
+  test('music-bridge', find_program('dbus-run-session'), args: ['--', bridge_test], env: ['XDG_DATA_DIRS=' + meson.current_build_dir() / 'no-apps'], depends: bridge_test)
+elif foundation_binary == ''
+  foundationc = find_program('foundationc')
+  custom_target('singularity-music',
+    output: 'singularity-music',
+    command: [foundationc, 'build', meson.current_source_dir() / 'singularity-music',
+              '--backend', 'llvm', '-o', '@OUTPUT@'],
+    build_always_stale: true,
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('bindir')
+  )
+else
+  install_data(foundation_binary,
+    rename: 'singularity-music',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('bindir')
+  )
 endif
-
-subdir('ui')
-
-resources = gnome.compile_resources(
-  'singularity-music-resources',
-  'resources/dev.sinty.music.gresource.xml',
-  source_dir: [meson.current_source_dir(), meson.current_build_dir()],
-  dependencies: now_playing_ui
-)
-
-sources = files(
-  'src/main.vala',
-  'src/agent_intents.vala',
-  'src/music_window.vala',
-  'src/collab_bus.vala',
-  'src/now_playing_page.vala',
-  'src/mpris_exporter.vala',
-  'src/mini_player.vala',
-  'src/gst_audio_player.vala',
-  'src/playlist.vala',
-  'src/track_info.vala',
-  'src/library_search.vala',
-  'src/music_library.vala',
-  'src/player_backend.vala',
-  'src/remote_backend.vala',
-  'src/artwork.vala',
-  'src/control_strip.vala',
-  'src/media_bin.vala',
-  'src/browse_page.vala',
-  'src/listen_now_page.vala',
-  'src/lyrics_view.vala',
-  'src/spotify_page.vala',
-  'src/pipe_player.vala',
-  'src/sources/local_source.vala',
-  'src/sources/spotify_bridge.vala',
-)
-
-executable('singularity-music',
-  sources + [resources],
-  vala_args: ['--pkg', 'posix'],
-  dependencies: [gtk_dep, gee_dep, gst_dep, gst_tag_dep, gst_pbutils_dep, soup_dep, dependency('gio-unix-2.0'), math_dep, libsingularity_dep],
-  install: true
-)
-
-shared_module('singularity-music-widget',
-  files('widget/now_playing_widget.vala'),
-  dependencies: [gtk_dep, soup_dep, gee_dep, dependency('gio-unix-2.0'), libsingularity_dep],
-  install: true,
-  install_dir: get_option('libdir') / 'singularity' / 'widgets'
-)
-install_data('widget/dev.sinty.music.now-playing.widget',
-  install_dir: get_option('datadir') / 'singularity' / 'widgets'
-)
 
 install_data('data/search-providers/dev.sinty.music.ini',
   install_dir: get_option('datadir') / 'singularity' / 'search-providers'
@@ -137,19 +174,6 @@ if iride.found()
   )
 endif
 
-sources_test = executable('music-sources-test',
-  files('tests/sources_test.vala', 'src/music_library.vala', 'src/track_info.vala', 'src/player_backend.vala',
-        'src/remote_backend.vala', 'src/sources/local_source.vala', 'src/pipe_player.vala'),
-  dependencies: [gtk_dep, gee_dep, gst_dep, gst_tag_dep, gst_pbutils_dep, soup_dep, math_dep, libsingularity_dep],
-  vala_args: ['--pkg', 'posix'],
-)
-test('music-sources', sources_test, env: ['XDG_CACHE_HOME=' + meson.current_build_dir() / 'test-cache', 'GSETTINGS_BACKEND=memory'], timeout: 120)
-
-bridge_test = executable('music-bridge-test',
-  files('tests/bridge_test.vala', 'src/sources/spotify_bridge.vala'),
-  dependencies: [gtk_dep, gee_dep, dependency('gio-unix-2.0')],
-)
-test('music-bridge', find_program('dbus-run-session'), args: ['--', bridge_test], env: ['XDG_DATA_DIRS=' + meson.current_build_dir() / 'no-apps'], depends: bridge_test)
 install_data(files(
     'data/icons/singularity-music-liked.svg',
     'data/icons/singularity-music-playlist.svg',

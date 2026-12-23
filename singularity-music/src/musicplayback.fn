@@ -7,6 +7,7 @@ import sinty.cells as cells
 import sinty.collections as col
 import sinty.i18n as i18n
 import sinty.mediasources as mediasources
+import sinty.numeric as num
 import sit
 import sit.gio as gio
 import std.concurrent
@@ -63,7 +64,7 @@ methods MusicWindow {
 
     fn seekShare(self, share f64) void {
         const duration = self.Duration()
-        if duration > 0 { self.seek(sinty.TruncateToLong(share * reals.Of(duration))) }
+        if duration > 0 { self.seek(num.LongOfReal(share * reals.Of(duration))) }
     }
 
     fn skip(self, seconds i64) void {
@@ -134,7 +135,7 @@ methods MusicWindow {
         const older = self.player()
         if older.Same(backend) return
         const remote = cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
-            keptBackend(state.remote)
+            cells.Kept<music.RemoteBackend>(state.remote)
         })
         cells.Look<music.RemoteBackend>(remote, fn(kept music.RemoteBackend) void capture(older) { if kept.Player.Same(older) { kept.Detach() } })
         cells.Look<music.RemoteBackend>(self.isolated(), fn(kept music.RemoteBackend) void capture(older) {
@@ -193,9 +194,9 @@ methods MusicWindow {
     fn takeTags(self, tags music.TrackTags) void {
         if self.IsolatedActive() return
         const track = self.Queue.CurrentTrack() else { return }
-        const own = track.SourceId() == ""
-        track.Edit(fn(&facts music.TrackFacts) void capture(tags, own) {
-            if own {
+        const plain = track.SourceId() == ""
+        track.Edit(fn(&facts music.TrackFacts) void capture(tags, plain) {
+            if plain {
                 cells.Look<String>(tags.Title, fn(title String) void capture(&facts) { facts.Title = text.Copy(title) })
                 cells.Look<String>(tags.Artist, fn(artist String) void capture(&facts) { facts.Artist = text.Copy(artist) })
                 cells.Look<String>(tags.Album, fn(album String) void capture(&facts) { facts.Album = text.Copy(album) })
@@ -273,7 +274,8 @@ methods MusicWindow {
         if !self.IsolatedActive() return
         const backend = self.isolated() else { return }
         const shown = self.isolatedTrack() else { return }
-        const item = backend.Remote.State().Current else { return }
+        const remote = backend.Remote.State()
+        const item = cells.Kept<mediasources.MediaItem>(remote.Current) else { return }
         const key = item.Key()
         const same = cells.Peek<mediasources.MediaItem, bool>(shown.Item(), false, fn(kept mediasources.MediaItem) bool capture(key) { kept.Key() == key })
         if !same { self.showIsolated(item, fn(track music.TrackInfo) void { discard track }) }
@@ -287,7 +289,7 @@ methods MusicWindow {
     }
 
     fn playTrack(self, wanted Option<music.TrackInfo>) void {
-        const track = wanted else { return }
+        const track = cells.Kept<music.TrackInfo>(wanted) else { return }
         self.state.Edit(fn(&state windowState) void capture(track) {
             if sameTrack(state.cue.track, track) return
             state.cue.track = .None
@@ -326,7 +328,7 @@ methods MusicWindow {
         const position = wanted.position
         const play = wanted.play
         var tries = 0
-        discard sit.AddTimeout(sit.PriorityDefault(), 50, fn() bool capture($window, $cued, $player, position, play, tries) {
+        discard sit.AddTimeout(sit.PriorityDefault(), 50, fn() bool capture($window, $cued, $player, position, play, var tries) {
             const pending = cells.Read<windowState, bool>(window.state, fn(state windowState) bool { state.cue.pending })
             if !pending || !sameTrack(window.Queue.CurrentTrack(), cued) return false
             tries += 1
@@ -431,7 +433,7 @@ methods MusicWindow {
         const remote = playerOf(playback) else { return }
         const item = track.Item() else { return }
         const before = cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
-            keptBackend(state.remote)
+            cells.Kept<music.RemoteBackend>(state.remote)
         })
         const same = cells.Peek<music.RemoteBackend, bool>(before, false, fn(kept music.RemoteBackend) bool capture(remote) { kept.Remote.Same(remote) })
         if !same {
@@ -440,7 +442,7 @@ methods MusicWindow {
             self.state.Edit(fn(&state windowState) void capture(made) { state.remote = .Some(made.Clone()) })
         }
         const backend = cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
-            keptBackend(state.remote)
+            cells.Kept<music.RemoteBackend>(state.remote)
         }) else { return }
         self.useBackend(backend.Player)
         backend.Start(item, .None)
@@ -513,11 +515,11 @@ methods MusicWindow {
 
     fn finishScrobble(self) void {
         const heard = cells.Change<windowState, listenedState>(self.state, fn(&state windowState) listenedState {
-            const over = listenedState { track = keptTrack(state.heard.track) started = state.heard.started played = state.heard.played last = 0 }
+            const over = listenedState { track = cells.Kept<music.TrackInfo>(state.heard.track) started = state.heard.started played = state.heard.played last = 0 }
             state.heard.track = .None
             over
         })
-        const track = heard.track else { return }
+        const track = cells.Kept<music.TrackInfo>(heard.track) else { return }
         if !self.setting("scrobble", true) return
         const played = heard.played / 1000000
         const started = heard.started
@@ -587,7 +589,7 @@ methods MusicWindow {
 
 fn enriched(result Result<Option<mediasources.MediaItem>, mediasources.MediaProblem>) Option<mediasources.MediaItem> {
     match result {
-        Ok(found): keptItem(found)
+        Ok(found): cells.Kept<mediasources.MediaItem>(found)
         Err(problem): {
             gio.Debug("singularity-music", "music: details: " + problem.Message)
             .None

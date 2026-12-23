@@ -3,6 +3,7 @@ package music
 import linux
 import reals
 import sinty.cells as cells
+import sinty.collections as col
 import sinty.media as media
 import sit
 import sit.gio as gio
@@ -26,7 +27,7 @@ struct pipeState {
 }
 
 /// Plays the raw sound another program writes into a named pipe.
-struct PipeAudioPlayer {
+struct PipeAudioPlayer implements col.Cloner<PipeAudioPlayer> {
     path String
     sampleRate i32
     channels i32
@@ -112,7 +113,8 @@ struct PipeAudioPlayer {
 
     fn teardown(self) void {
         const chain = cells.Change<pipeState, Option<media.Element>>(self.state, fn(&state pipeState) Option<media.Element> {
-            state.counted += metered(state.meter)
+            const heard = metered(state.meter)
+            state.counted += heard
             state.meter = .None
             state.watch = .None
             state.volume = .None

@@ -15,7 +15,7 @@ struct lyricsState {
 }
 
 /// The words of the song that plays, following it when they are timed.
-struct LyricsView {
+struct LyricsView implements col.Cloner<LyricsView> {
     Root sit.Box
     stack sit.Stack
     scroll sit.ScrolledWindow

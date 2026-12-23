@@ -8,6 +8,7 @@ import sinty.media as media
 import sinty.values as values
 import sit
 import sit.gio as gio
+import std.bytes
 import std.text
 import texts
 
@@ -46,7 +47,7 @@ struct libraryState {
 }
 
 /// The songs of the music folder, kept between runs. Every handle reaches the same library.
-struct MusicLibrary implements cells.Handle<MusicLibrary> {
+struct MusicLibrary implements cells.Handle<MusicLibrary>, col.Cloner<MusicLibrary> {
     state cells.Cell<libraryState>
     Changed cells.Signal0
 
@@ -196,15 +197,15 @@ fn loadLibrary() col.Map<LibraryTrack> {
 fn saveLibrary(tracks col.Map<LibraryTrack>) void {
     var file = keyfile.New()
     tracks.Each(fn(path String, track LibraryTrack) void capture(&file) {
-        file.SetInt64(path, "mtime", track.Mtime)
-        file.SetString(path, "title", track.Title)
-        file.SetString(path, "artist", track.Artist)
-        file.SetString(path, "album", track.Album)
-        file.SetInteger(path, "number", track.Number)
-        file.SetString(path, "cover", track.Cover)
+        discard file.SetInt64(path, "mtime", track.Mtime)
+        discard file.SetString(path, "title", track.Title)
+        discard file.SetString(path, "artist", track.Artist)
+        discard file.SetString(path, "album", track.Album)
+        discard file.SetInt64(path, "number", i64.From(track.Number))
+        discard file.SetString(path, "cover", track.Cover)
     })
     discard gio.MkdirWithParents(cacheFolder(), 448)
-    gio.FileSetContents(cacheFile(), text.Encode(file.Text())) else problem {
+    gio.FileSetContents(cacheFile(), bytes.FromText(file.Text())) else problem {
         gio.Warning("singularity-music", "music library: " + problem.Message)
         return
     }
@@ -228,7 +229,7 @@ fn scanFolder(root String, known col.Map<LibraryTrack>) col.Map<LibraryTrack> {
             if text.StartsWith(name, ".") || text.EndsWith(name, "~") { continue }
             const path = gio.BuildFilename(folder, name)
             if gio.FileTest(path, gio.FileTestIsDir()) {
-                folders.Append(path)
+                folders.Append(text.Copy(path))
                 continue
             }
             if !isSong(path) { continue }
@@ -307,15 +308,21 @@ fn findCover(folder String, albumKey String, picture Option<media.Sample>) Strin
 }
 
 fn keepPicture(folder String, albumKey String, picture Option<media.Sample>) String {
-    const sample = picture else { return "" }
     const covers = gio.BuildFilename(cacheFolder(), "covers")
     const path = gio.BuildFilename(covers, gio.ComputeChecksumForString(.Md5, albumKey + "\n" + folder))
     if gio.FileTest(path, gio.FileTestExists()) return path
-    const data = sample.Data()
-    if data.Len() == 0 return ""
-    discard gio.MkdirWithParents(covers, 448)
-    gio.FileSetContents(path, data) else { return "" }
-    path
+    const kept = cells.Peek<media.Sample, bool>(picture, false, fn(sample media.Sample) bool capture(covers, path) {
+        const data = sample.Data()
+        const size = data.Len() else { 0 }
+        if size == 0 return false
+        discard gio.MkdirWithParents(covers, 448)
+        match gio.FileSetContents(path, data) {
+            Ok: true
+            Err(_): false
+        }
+    })
+    const saved = if kept { path } else { "" }
+    saved
 }
 
 /// Opens the library as the last run left it.

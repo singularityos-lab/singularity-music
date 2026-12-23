@@ -49,7 +49,7 @@ struct spotifySetup {
 }
 
 /// The library of Spotify, the devices that play it, and the setup before the first sign-in.
-struct SpotifyPage {
+struct SpotifyPage implements col.Cloner<SpotifyPage> {
     Root sit.Box
     stack sit.Stack
     library BrowsePage
@@ -73,16 +73,13 @@ struct SpotifyPage {
 
     fn web(self) Option<mediasources.MediaSource> {
         cells.Read<spotifyState, Option<mediasources.MediaSource>>(self.state, fn(state spotifyState) Option<mediasources.MediaSource> {
-            keptSource(state.web)
+            cells.Kept<mediasources.MediaSource>(state.web)
         })
     }
 
     fn remote(self) Option<mediasources.RemotePlayer> {
         cells.Read<spotifyState, Option<mediasources.RemotePlayer>>(self.state, fn(state spotifyState) Option<mediasources.RemotePlayer> {
-            match state.remote {
-                Some(found): .Some(found.Clone())
-                None: .None
-            }
+            cells.Kept<mediasources.RemotePlayer>(state.remote)
         })
     }
 
@@ -90,10 +87,7 @@ struct SpotifyPage {
     fn receiver(self) Option<mediasources.ReceiverState> {
         const found = cells.Read<spotifyState, Option<mediasources.LocalReceiver>>(self.state,
             fn(state spotifyState) Option<mediasources.LocalReceiver> {
-                match state.receiver {
-                    Some(kept): .Some(kept.Clone())
-                    None: .None
-                }
+                cells.Kept<mediasources.LocalReceiver>(state.receiver)
             }) else { return .None }
         .Some(found.State())
     }
@@ -499,7 +493,7 @@ struct SpotifyPage {
             title.SetMarginStart(8)
             box.Append(title)
             const plain = tr("Spotify streams only to its own apps and devices. Sound comes from the device selected here.")
-            const note = noteLabel(cells.Peek<mediasources.ReceiverState, String>(page.receiver(), plain, fn(mine mediasources.ReceiverState) String {
+            const note = noteLabel(cells.Peek<mediasources.ReceiverState, String>(page.receiver(), $plain, fn(mine mediasources.ReceiverState) String {
                 text.Copy(mine.StatusText)
             }))
             note.AddCssClass("dim-label")
@@ -541,10 +535,7 @@ struct SpotifyPage {
 }
 
 fn playerOf(playback mediasources.Playback) Option<mediasources.RemotePlayer> {
-    match playback.RemotePlayer {
-        Some(found): .Some(found.Clone())
-        None: .None
-    }
+    cells.Kept<mediasources.RemotePlayer>(playback.RemotePlayer)
 }
 
 fn deviceName(device Option<mediasources.RemoteDevice>) String {

@@ -16,7 +16,7 @@ struct remoteState {
 }
 
 /// Plays on a device elsewhere through the remote control of a source.
-struct RemoteBackend {
+struct RemoteBackend implements col.Cloner<RemoteBackend> {
     Player PlayerBackend
     Remote mediasources.RemotePlayer
     state cells.Cell<remoteState>
@@ -66,7 +66,7 @@ struct RemoteBackend {
             state.baseTime = now
         })
         self.Player.setPlaying(playing)
-        const current = remote.Current else { return }
+        const current = cells.Kept<mediasources.MediaItem>(remote.Current) else { return }
         const key = current.Key()
         const fresh = cells.Change<remoteState, bool>(self.state, fn(&state remoteState) bool capture(key) {
             if text.Equal(state.lastKey, key) return false

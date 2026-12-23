@@ -31,7 +31,7 @@ struct BridgeFacts {
 }
 
 /// Follows and controls the Spotify app when it runs on this computer.
-struct SpotifyBridge {
+struct SpotifyBridge implements col.Cloner<SpotifyBridge> {
     state cells.Cell<BridgeFacts>
     Changed cells.Signal0
     PositionChanged cells.Signal0

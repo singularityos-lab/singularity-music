@@ -1,0 +1,52 @@
+package main
+
+import sinty
+import sinty.services as services
+import sit.gio as gio
+import texts
+
+fn collabXml() String {
+    "<node><interface name='dev.sinty.Collab.Music1'><method name='Receive'><arg type='s' name='title' direction='in'/>" +
+        "<arg type='s' name='payload' direction='in'/><arg type='s' name='from' direction='in'/></method>" +
+        "<method name='Join'><arg type='s' name='session' direction='in'/><arg type='s' name='title' direction='in'/>" +
+        "<arg type='s' name='snapshot' direction='in'/><arg type='s' name='role' direction='in'/>" +
+        "<arg type='s' name='from' direction='in'/></method></interface></node>"
+}
+
+@threadlocal
+var collabExport Option<own sinty.Export> = .None
+
+/// Puts on the bus the object other people's songs and invitations arrive at.
+fn ExportCollab(host sinty.AppHost) void {
+    const bus = host.Application.Bus() else { return }
+    const exported = bus.Export("/dev/sinty/music/Collab", collabXml(), "dev.sinty.Collab.Music1",
+        fn(call sinty.Invocation, parameters sinty.Variant) void capture(host) { answerCollab(host, call, parameters) })
+    match $exported {
+        Ok(object): {
+            var pending Option<own sinty.Export> = .Some($object)
+            collabExport.Edit(fn(&held Option<own sinty.Export>) void capture(&pending) { held = replace pending with .None })
+        }
+        Err(problem): { gio.Warning("singularity-music", problem) }
+    }
+}
+
+/// Takes the object off the bus.
+fn DropCollab() void { collabExport.Edit(fn(&held Option<own sinty.Export>) void { held = .None }) }
+
+fn answerCollab(host sinty.AppHost, call sinty.Invocation, parameters sinty.Variant) void {
+    if call.Method == "Receive" {
+        const uri = texts.TrimSpace(parameters.At(1).Text())
+        if !services.CollabIsRemoteUri(uri) {
+            call.Fail("org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code13", "not a song address")
+            return
+        }
+        ShowWindow(host).PlayUris(oneText(uri))
+        call.ReturnEmpty()
+        return
+    }
+    if call.Method != "Join" return
+    const session = services.NewCollabPlayTogether("Music", parameters.At(1).Text(), false)
+    session.Join(parameters.At(0).Text(), parameters.At(2).Text(), parameters.At(3).Text(), parameters.At(4).Text())
+    ShowWindow(host).AttachTogether(session)
+    call.ReturnEmpty()
+}

@@ -1,0 +1,344 @@
+package musicwidget
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sit.gio as gio
+import std.text
+import texts
+
+/// What a player on the bus says about itself and its song.
+struct playerFacts implements col.Cloner<playerFacts> {
+    busName String
+    owner String
+    identity String
+    desktopEntry String
+    canRaise bool
+    status String
+    title String
+    artist String
+    album String
+    artUrl String
+    length i64
+    canNext bool
+    canPrevious bool
+    lastPlaying i64
+
+    fn Clone(self) playerFacts {
+        playerFacts {
+            busName = text.Copy(self.busName) owner = text.Copy(self.owner) identity = text.Copy(self.identity)
+            desktopEntry = text.Copy(self.desktopEntry) canRaise = self.canRaise status = text.Copy(self.status)
+            title = text.Copy(self.title) artist = text.Copy(self.artist) album = text.Copy(self.album)
+            artUrl = text.Copy(self.artUrl) length = self.length canNext = self.canNext canPrevious = self.canPrevious
+            lastPlaying = self.lastPlaying
+        }
+    }
+}
+
+struct sourceState {
+    players col.Map<playerFacts>
+    pinned String
+    started bool
+}
+
+@threadlocal
+var source sourceState = sourceState { players = col.NewMap<playerFacts>() pinned = "" started = false }
+
+@threadlocal
+var changed cells.Signal0 = cells.NewSignal0()
+
+fn mprisPrefix() String { "org.mpris.MediaPlayer2." }
+
+fn mprisPath() String { "/org/mpris/MediaPlayer2" }
+
+fn playerInterface() String { "org.mpris.MediaPlayer2.Player" }
+
+fn sourceChanged() cells.Signal0 { changed.With(fn(signal cells.Signal0) cells.Signal0 { signal.Clone() }) }
+
+/// Starts to follow the players on the bus; once for all the cards.
+fn startSource() void {
+    const running = source.Edit(fn(&state sourceState) bool {
+        const before = state.started
+        state.started = true
+        before
+    })
+    if running return
+    const bus = sinty.SessionBus() else {
+        gio.Warning("singularity-music", "now playing: no session bus")
+        return
+    }
+    discard bus.Subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", "",
+        fn(_sender String, parameters sinty.Variant) void {
+            const name = parameters.At(0).Text()
+            const owner = parameters.At(2).Text()
+            if !text.StartsWith(name, mprisPrefix()) return
+            if owner != "" {
+                addPlayer(name, owner)
+                return
+            }
+            source.Edit(fn(&state sourceState) void capture(name) {
+                discard state.players.Remove(name)
+                if state.pinned == name { state.pinned = "" }
+            })
+            sourceChanged().Emit()
+        })
+    discard bus.Subscribe("", "org.freedesktop.DBus.Properties", "PropertiesChanged", mprisPath(), "",
+        fn(sender String, _parameters sinty.Variant) void {
+            const name = nameOfOwner(sender)
+            if name != "" { refreshPlayer(name) }
+        })
+    bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", sinty.VariantTuple0(), 1000,
+        fn(reply Option<sinty.Variant>, _problem String) void {
+            const answer = given(reply) else { return }
+            const names = answer.At(0).Strings()
+            var at = 0
+            while at < names.Len() {
+                if text.StartsWith(names.At(at), mprisPrefix()) { askOwner(names.At(at)) }
+                at += 1
+            }
+        })
+}
+
+fn given(reply Option<sinty.Variant>) Option<sinty.Variant> {
+    match reply {
+        Some(answer): .Some(answer.Copy())
+        None: .None
+    }
+}
+
+fn askOwner(name String) void {
+    const bus = sinty.SessionBus() else { return }
+    const wanted = text.Copy(name)
+    bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+        sinty.VariantTuple1(sinty.VariantText(name)), 500, fn(reply Option<sinty.Variant>, _problem String) void capture($wanted) {
+            const answer = given(reply) else { return }
+            addPlayer(wanted, answer.At(0).Text())
+        })
+}
+
+fn nameOfOwner(owner String) String {
+    source.With(fn(state sourceState) String capture(owner) {
+        var name = ""
+        state.players.Each(fn(key String, player playerFacts) void capture(&name, owner) { if text.Equal(player.owner, owner) { name = text.Copy(key) } })
+        name
+    })
+}
+
+fn editPlayer(name String, change fn(&playerFacts) void) void {
+    source.Edit(fn(&state sourceState) void capture(name, change) { discard state.players.Edit(name, change) })
+}
+
+fn playerNamed(name String) Option<playerFacts> {
+    source.With(fn(state sourceState) Option<playerFacts> capture(name) {
+        var found Option<playerFacts> = .None
+        discard state.players.Visit(name, fn(player playerFacts) void capture(&found) { found = .Some(player.Clone()) })
+        found
+    })
+}
+
+/// Asks a player for all the properties of one of its interfaces.
+fn askProperties(name String, iface String, $done fn(Option<sinty.Variant>) void) void {
+    const bus = sinty.SessionBus() else {
+        done(.None)
+        return
+    }
+    bus.Call(name, mprisPath(), "org.freedesktop.DBus.Properties", "GetAll", sinty.VariantTuple1(sinty.VariantText(iface)), 1000,
+        fn(reply Option<sinty.Variant>, _problem String) void capture($done) {
+            const answer = given(reply) else {
+                done(.None)
+                return
+            }
+            done(.Some(answer.At(0)))
+        })
+}
+
+fn textOf(fields sinty.Variant, key String) Option<String> {
+    const value = fields.Lookup(key) else { return .None }
+    if !value.Is("s") return .None
+    .Some(value.Text())
+}
+
+fn flagOf(fields sinty.Variant, key String) bool {
+    const value = fields.Lookup(key) else { return false }
+    value.Is("b") && value.Bool()
+}
+
+fn addPlayer(name String, owner String) void {
+    source.Edit(fn(&state sourceState) void capture(name, owner) {
+        state.players.Set(name, playerFacts {
+            busName = text.Copy(name) owner = text.Copy(owner) identity = texts.Slice(name, text.ByteLen(mprisPrefix()), text.ByteLen(name)) desktopEntry = ""
+            canRaise = false status = "Stopped" title = "" artist = "" album = "" artUrl = "" length = 0 canNext = false
+            canPrevious = false lastPlaying = 0
+        })
+    })
+    const wanted = text.Copy(name)
+    askProperties(name, "org.mpris.MediaPlayer2", fn(reply Option<sinty.Variant>) void capture($wanted) {
+        cells.Look<sinty.Variant>(reply, fn(fields sinty.Variant) void capture(wanted) {
+            const identity = cells.OrEmpty(textOf(fields, "Identity"))
+            const entry = cells.OrEmpty(textOf(fields, "DesktopEntry"))
+            const canRaise = flagOf(fields, "CanRaise")
+            editPlayer(wanted, fn(&player playerFacts) void capture(identity, entry, canRaise) {
+                if identity != "" { player.identity = text.Copy(identity) }
+                player.desktopEntry = text.Copy(entry)
+                player.canRaise = canRaise
+            })
+        })
+        takeAppName(wanted)
+        refreshPlayer(wanted)
+    })
+}
+
+/// Names a player like its application when it is installed.
+fn takeAppName(name String) void {
+    const player = playerNamed(name) else { return }
+    const info = playerApp(player) else { return }
+    const shown = info.GetDisplayName()
+    if shown != "" { editPlayer(name, fn(&facts playerFacts) void capture(shown) { facts.identity = text.Copy(shown) }) }
+}
+
+fn refreshPlayer(name String) void {
+    const wanted = text.Copy(name)
+    askProperties(name, playerInterface(), fn(reply Option<sinty.Variant>) void capture($wanted) {
+        cells.Look<sinty.Variant>(reply, fn(fields sinty.Variant) void capture(wanted) { takeSong(wanted, fields) })
+        sourceChanged().Emit()
+    })
+}
+
+fn takeSong(name String, fields sinty.Variant) void {
+    const status = cells.Or(textOf(fields, "PlaybackStatus"), "Stopped")
+    const canNext = flagOf(fields, "CanGoNext")
+    const canPrevious = flagOf(fields, "CanGoPrevious")
+    editPlayer(name, fn(&player playerFacts) void capture(status, canNext, canPrevious) {
+        player.status = text.Copy(status)
+        if status == "Playing" { player.lastPlaying = gio.GetMonotonicTime() }
+        player.canNext = canNext
+        player.canPrevious = canPrevious
+        player.title = ""
+        player.artist = ""
+        player.album = ""
+        player.artUrl = ""
+        player.length = 0
+    })
+    const song = fields.Lookup("Metadata") else { return }
+    var title = cells.OrEmpty(textOf(song, "xesam:title"))
+    if title == "" { title = nameOfAddress(cells.OrEmpty(textOf(song, "xesam:url"))) }
+    const artist = artistOf(song)
+    const album = cells.OrEmpty(textOf(song, "xesam:album"))
+    const artUrl = cells.OrEmpty(textOf(song, "mpris:artUrl"))
+    const length = lengthOf(song)
+    editPlayer(name, fn(&player playerFacts) void capture(title, artist, album, artUrl, length) {
+        player.title = text.Copy(title)
+        player.artist = text.Copy(artist)
+        player.album = text.Copy(album)
+        player.artUrl = text.Copy(artUrl)
+        player.length = length
+    })
+}
+
+fn nameOfAddress(url String) String {
+    if url == "" return ""
+    const plain = gio.UriUnescape(url, "", false) else { return gio.PathBasename(url) }
+    gio.PathBasename(plain)
+}
+
+fn artistOf(song sinty.Variant) String {
+    const value = song.Lookup("xesam:artist") else { return "" }
+    if value.Is("as") return texts.Join(value.Strings(), ", ")
+    const name = if value.Is("s") { value.Text() } else { "" }
+    name
+}
+
+fn lengthOf(song sinty.Variant) i64 {
+    const value = song.Lookup("mpris:length") else { return 0 }
+    if value.Is("x") return value.Int64()
+    if !value.Is("t") return 0
+    const length = i64.From(value.Uint64()) else { return 0 }
+    length
+}
+
+/// The player to show: the chosen one, one that plays, or the last that played.
+fn currentPlayer() Option<playerFacts> {
+    const pinned = source.With(fn(state sourceState) String { text.Copy(state.pinned) })
+    if pinned != "" {
+        const chosen = playerNamed(pinned)
+        if chosen.IsSome() return chosen
+    }
+    source.With(fn(state sourceState) Option<playerFacts> {
+        var name = ""
+        var playing = false
+        var last i64 = 0
+        state.players.Each(fn(key String, player playerFacts) void capture(&name, &playing, &last) {
+            const plays = player.status == "Playing"
+            const better = name == "" || (plays && !playing) || (plays == playing && player.lastPlaying > last)
+            if !better return
+            name = text.Copy(key)
+            playing = plays
+            last = player.lastPlaying
+        })
+        var best Option<playerFacts> = .None
+        discard state.players.Visit(name, fn(player playerFacts) void capture(&best) { best = .Some(player.Clone()) })
+        best
+    })
+}
+
+fn allPlayers() col.Vec<playerFacts> {
+    source.With(fn(state sourceState) col.Vec<playerFacts> {
+        var all = col.NewVec<playerFacts>()
+        state.players.Each(fn(_key String, player playerFacts) void capture(&all) { all.Push(player.Clone()) })
+        all
+    })
+}
+
+fn pinPlayer(name String) void {
+    source.Edit(fn(&state sourceState) void capture(name) { state.pinned = text.Copy(name) })
+    sourceChanged().Emit()
+}
+
+fn commandPlayer(player playerFacts, iface String, method String) void {
+    const bus = sinty.SessionBus() else { return }
+    bus.Call(player.busName, mprisPath(), iface, method, sinty.VariantTuple0(), 1000, fn(reply Option<sinty.Variant>, problem String) void {
+        discard reply
+        discard problem
+    })
+}
+
+/// Asks a player where in the song it is, in microseconds.
+fn askPosition(player playerFacts, $done fn(i64) void) void {
+    const bus = sinty.SessionBus() else { return }
+    const wanted = sinty.VariantTuple2(sinty.VariantText(playerInterface()), sinty.VariantText("Position"))
+    bus.Call(player.busName, mprisPath(), "org.freedesktop.DBus.Properties", "Get", wanted, 500,
+        fn(reply Option<sinty.Variant>, _problem String) void capture($done) {
+            const answer = given(reply) else {
+                done(0)
+                return
+            }
+            const value = answer.At(0).Unboxed()
+            done(if value.Is("x") { value.Int64() } else { 0 })
+        })
+}
+
+fn playerApp(player playerFacts) Option<gio.AppInfo> {
+    if player.desktopEntry == "" return .None
+    const id = if text.EndsWith(player.desktopEntry, ".desktop") { text.Copy(player.desktopEntry) } else { player.desktopEntry + ".desktop" }
+    gio.NewDesktopAppInfo(id)
+}
+
+/// Brings the window of a player to the front, or starts its application.
+fn raisePlayer(player playerFacts) void {
+    if player.canRaise {
+        commandPlayer(player, "org.mpris.MediaPlayer2", "Raise")
+        return
+    }
+    match playerApp(player) {
+        Some(info): { launchApp(info) }
+        None: {}
+    }
+}
+
+fn launchApp(info gio.AppInfo) void {
+    const nothing = col.NewVec<String>()
+    match info.Launch(nothing) {
+        Ok: {}
+        Err(problem): { gio.Warning("singularity-music", "now playing: " + problem.Message) }
+    }
+}

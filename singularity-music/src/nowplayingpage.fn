@@ -4,8 +4,10 @@ import music
 import reals
 import sinty
 import sinty.cells as cells
+import sinty.collections as col
 import sit
 import sinty.numeric as num
+import std.bytes
 import std.text
 
 struct nowState {
@@ -15,7 +17,7 @@ struct nowState {
 }
 
 /// The page with the large cover of the song that plays, over a dim copy of it.
-struct NowPlayingPage {
+struct NowPlayingPage implements col.Cloner<NowPlayingPage> {
     Root sit.Overlay
     backdrop sinty.CustomWidget
     coverStack sit.Stack
@@ -52,7 +54,7 @@ struct NowPlayingPage {
     fn SetVolume(self, value f64) void { self.volume.SetValue(reals.Clamped(value, 0.0, 1.0)) }
 
     fn UpdateTrack(self, track Option<music.TrackInfo>) void {
-        const found = track else {
+        const found = cells.Kept<music.TrackInfo>(track) else {
             self.title.SetLabel(tr("No track playing"))
             self.artist.SetLabel("")
             self.album.SetLabel("")
@@ -185,6 +187,11 @@ fn hueOf(red f64, green f64, blue f64, most f64, spread f64) f64 {
     ((red - green) / spread + 4.0) / 6.0
 }
 
+fn byteShare(data bytes.Bytes, at u64) f64 {
+    const value = data.At(at) else { 0 }
+    f64.From(value) / 255.0
+}
+
 /// A vivid colour with the main hue of a cover, or nothing for a grey one.
 fn coverAccent(texture sit.Texture) Option<sinty.Color> {
     const width = texture.GetWidth()
@@ -198,8 +205,12 @@ fn coverAccent(texture sit.Texture) Option<sinty.Color> {
     while y < height {
         var x = 0
         while x < width {
-            const at = u64.From(y) * u64.From(pixels.Stride) + u64.From(x) * 4
-            if byteShare(pixels, at + 3) >= 0.5 { hues.add(byteShare(pixels, at + 2), byteShare(pixels, at + 1), byteShare(pixels, at)) }
+            const row = u64.From(y) else { 0 }
+            const place = u64.From(x) else { 0 }
+            const at = row * pixels.Stride + place * 4
+            if byteShare(pixels.Data, at + 3) >= 0.5 {
+                hues.add(byteShare(pixels.Data, at + 2), byteShare(pixels.Data, at + 1), byteShare(pixels.Data, at))
+            }
             x += across
         }
         y += down
@@ -350,7 +361,9 @@ fn NewNowPlayingPage() NowPlayingPage {
         SeekRequested = cells.NewSignal<f64>() VolumeChanged = cells.NewSignal<f64>()
     }
     const painter = page.Clone()
-    backdrop.OnDraw(fn(snapshot sinty.Snapshot, width f64, height f64) void capture($painter) { painter.draw(snapshot, width, height) })
+    backdrop.OnDraw(fn(snapshot sinty.Snapshot, width i32, height i32) void capture($painter) {
+        painter.draw(snapshot, f64.From(width), f64.From(height))
+    })
     const seeker = page.Clone()
     discard seek.OnChangeValue(fn(_kind sit.ScrollType, value f64) bool capture($seeker) {
         seeker.state.Edit(fn(&state nowState) void { state.seeking = true })
