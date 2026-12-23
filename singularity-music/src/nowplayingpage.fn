@@ -189,7 +189,8 @@ fn hueOf(red f64, green f64, blue f64, most f64, spread f64) f64 {
 
 fn byteShare(data bytes.Bytes, at u64) f64 {
     const value = data.At(at) else { 0 }
-    f64.From(value) / 255.0
+    const share = i32.From(value) else { 0 }
+    f64.From(share) / 255.0
 }
 
 /// A vivid colour with the main hue of a cover, or nothing for a grey one.
