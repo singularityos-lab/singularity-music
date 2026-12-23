@@ -176,6 +176,8 @@ struct SpotifyPage implements col.Cloner<SpotifyPage> {
         self.attachDefaultRemote(fn() void {})
     }
 
+    fn WatchWindow(self, window sinty.AppWindow) void { self.library.WatchWindow(window) }
+
     fn SetReceiver(self, receiver Option<mediasources.LocalReceiver>) void {
         self.state.Edit(fn(&state spotifyState) void capture(receiver) {
             state.receiver = match receiver {
@@ -512,7 +514,11 @@ struct SpotifyPage implements col.Cloner<SpotifyPage> {
                     }
                     page.showActive(devices)
                 }
-                Err(problem): { box.Append(noteLabel(problem.Message)) }
+                Err(problem): {
+                    const failure = noteLabel(problem.Message)
+                    failure.SetXalign(0.5)
+                    box.Append(failure)
+                }
             }
             popover.SetChild(box)
             popover.Popup()

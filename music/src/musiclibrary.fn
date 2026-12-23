@@ -308,6 +308,7 @@ fn findCover(folder String, albumKey String, picture Option<media.Sample>) Strin
 }
 
 fn keepPicture(folder String, albumKey String, picture Option<media.Sample>) String {
+    if picture.IsNone() return ""
     const covers = gio.BuildFilename(cacheFolder(), "covers")
     const path = gio.BuildFilename(covers, gio.ComputeChecksumForString(.Md5, albumKey + "\n" + folder))
     if gio.FileTest(path, gio.FileTestExists()) return path

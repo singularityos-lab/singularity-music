@@ -167,6 +167,7 @@ methods MusicWindow {
     fn ensureSpotifyPage(self) void {
         if self.spotifyPage().IsSome() return
         const page = NewSpotifyPage(self.bridge, self.sourceHost)
+        page.WatchWindow(self.App)
         const linked = self.Clone()
         discard page.OpenUri.Connect(fn(uri String) void capture($linked) { linked.openUri(uri) })
         const player = self.Clone()
