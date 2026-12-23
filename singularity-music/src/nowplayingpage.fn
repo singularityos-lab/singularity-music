@@ -6,13 +6,9 @@ import sinty
 import sinty.cells as cells
 import sinty.collections as col
 import sit
-import sinty.numeric as num
-import std.bytes
-import std.text
 
 struct nowState {
     background Option<sit.Texture>
-    accent Option<sit.CssProvider>
     seeking bool
 }
 
@@ -74,12 +70,10 @@ struct NowPlayingPage implements col.Cloner<NowPlayingPage> {
                 self.cover.SetPaintable(texture)
                 self.coverStack.SetVisibleChildName("art")
                 self.setBackground(cover)
-                self.setAccent(coverAccent(texture))
             }
             None: {
                 self.coverStack.SetVisibleChildName("icon")
                 self.setBackground(.None)
-                self.setAccent(.None)
             }
         }
     }
@@ -113,22 +107,6 @@ struct NowPlayingPage implements col.Cloner<NowPlayingPage> {
         self.backdrop.Redraw()
     }
 
-    fn setAccent(self, color Option<sinty.Color>) void {
-        const display = sit.DisplayGetDefault() else { return }
-        const older = cells.Change<nowState, Option<sit.CssProvider>>(self.state, fn(&state nowState) Option<sit.CssProvider> {
-            replace state.accent with .None
-        })
-        match older {
-            Some(provider): { sit.StyleContextRemoveProviderForDisplay(display, provider) }
-            None: {}
-        }
-        const accent = color else { return }
-        const provider = sit.NewCssProvider()
-        provider.LoadFromString(accentCss(sinty.ColorHex(accent)))
-        sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityUser() + 10)
-        self.state.Edit(fn(&state nowState) void capture(provider) { state.accent = .Some(provider) })
-    }
-
     fn draw(self, snapshot sinty.Snapshot, width f64, height f64) void {
         const found = cells.Read<nowState, Option<sit.Texture>>(self.state, fn(state nowState) Option<sit.Texture> { state.background })
         const texture = found else { return }
@@ -150,93 +128,6 @@ struct NowPlayingPage implements col.Cloner<NowPlayingPage> {
 fn markAccent(button sit.Button, active bool) void { if active { button.AddCssClass("accent") } else { button.RemoveCssClass("accent") } }
 
 fn repeatIcon(mode i32) String { if mode == 2 { "media-playlist-repeat-song-symbolic" } else { "media-playlist-repeat-symbolic" } }
-
-fn accentCss(hex String) String {
-    ".music-play-btn { background-color: " + hex + "; }\n" +
-        ".music-play-btn:hover { background-color: alpha(" + hex + ", 0.82); }\n" +
-        ".music-now-playing scale trough highlight { background-color: " + hex + "; }\n" +
-        ".music-ctrl.accent { color: " + hex + "; }\n"
-}
-
-/// The hues of a picture added up as directions, so that grey and dark pixels count little.
-struct hueSum {
-    sines f64
-    cosines f64
-    weight f64
-
-    fn add(&self, red f64, green f64, blue f64) void {
-        const most = reals.Larger(red, reals.Larger(green, blue))
-        const least = reals.Smaller(red, reals.Smaller(green, blue))
-        const spread = most - least
-        const saturation = if most > 0.0 { spread / most } else { 0.0 }
-        if saturation < 0.15 return
-        const turn = 2.0 * num.Pi() * hueOf(red, green, blue, most, spread)
-        const weight = saturation * most
-        self.sines += num.Sin(turn) * weight
-        self.cosines += num.Cos(turn) * weight
-        self.weight += weight
-    }
-}
-
-fn hueOf(red f64, green f64, blue f64, most f64, spread f64) f64 {
-    if most == red {
-        const turn = if green < blue { 6.0 } else { 0.0 }
-        return ((green - blue) / spread + turn) / 6.0
-    }
-    if most == green return ((blue - red) / spread + 2.0) / 6.0
-    ((red - green) / spread + 4.0) / 6.0
-}
-
-fn byteShare(data bytes.Bytes, at u64) f64 {
-    const value = data.At(at) else { 0 }
-    const share = i32.From(value) else { 0 }
-    f64.From(share) / 255.0
-}
-
-/// A vivid colour with the main hue of a cover, or nothing for a grey one.
-fn coverAccent(texture sit.Texture) Option<sinty.Color> {
-    const width = texture.GetWidth()
-    const height = texture.GetHeight()
-    if width <= 0 || height <= 0 return .None
-    const pixels = texture.Download(.B8G8R8A8_PREMULTIPLIED) else { return .None }
-    const across = if width / 32 > 1 { width / 32 } else { 1 }
-    const down = if height / 32 > 1 { height / 32 } else { 1 }
-    var hues = hueSum { sines = 0.0 cosines = 0.0 weight = 0.0 }
-    var y = 0
-    while y < height {
-        var x = 0
-        while x < width {
-            const row = u64.From(y) else { 0 }
-            const place = u64.From(x) else { 0 }
-            const at = row * pixels.Stride + place * 4
-            if byteShare(pixels.Data, at + 3) >= 0.5 {
-                hues.add(byteShare(pixels.Data, at + 2), byteShare(pixels.Data, at + 1), byteShare(pixels.Data, at))
-            }
-            x += across
-        }
-        y += down
-    }
-    if hues.weight < 0.01 return .None
-    var hue = num.Atan2(hues.sines / hues.weight, hues.cosines / hues.weight) / (2.0 * num.Pi())
-    if hue < 0.0 { hue += 1.0 }
-    .Some(colorOfHue(hue, 0.72, 0.62))
-}
-
-fn colorOfHue(hue f64, saturation f64, light f64) sinty.Color {
-    const high = if light < 0.5 { light * (1.0 + saturation) } else { light + saturation - light * saturation }
-    const low = 2.0 * light - high
-    sinty.Rgba(channelOf(low, high, hue + 1.0 / 3.0), channelOf(low, high, hue), channelOf(low, high, hue - 1.0 / 3.0), 1.0)
-}
-
-fn channelOf(low f64, high f64, turn f64) f64 {
-    var place = turn
-    if place < 0.0 { place += 1.0 }
-    if place > 1.0 { place -= 1.0 }
-    if place < 1.0 / 6.0 return low + (high - low) * 6.0 * place
-    if place < 0.5 return high
-    if place < 2.0 / 3.0 return low + (high - low) * (2.0 / 3.0 - place) * 6.0
-    low
-}
 
 fn nowLabel(value String, css String, below i32) sit.Label {
     const label = sit.NewLabel(value)
@@ -358,7 +249,7 @@ fn NewNowPlayingPage() NowPlayingPage {
     const page = NowPlayingPage {
         Root = root backdrop = backdrop coverStack = coverStack cover = cover title = title artist = artist album = album seek = seek
         position = position duration = duration Play = play Shuffle = shuffle Previous = previous Next = next Repeat = repeat Queue = queue
-        volume = volume state = cells.NewCell<nowState>(nowState { background = .None accent = .None seeking = false })
+        volume = volume state = cells.NewCell<nowState>(nowState { background = .None seeking = false })
         SeekRequested = cells.NewSignal<f64>() VolumeChanged = cells.NewSignal<f64>()
     }
     const painter = page.Clone()
