@@ -1,0 +1,206 @@
+package music
+
+import linux
+import reals
+import sinty.cells as cells
+import sinty.media as media
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+
+struct pipeState {
+    chain Option<media.Element>
+    volume Option<media.Element>
+    watch Option<media.BusWatch>
+    meter Option<media.ByteMeter>
+    counted u64
+    retry u32
+    active bool
+    level f64
+    muted bool
+    descriptor i32
+    restarts i32
+    /// The sink of tests, empty for the usual one.
+    sink String
+}
+
+/// Plays the raw sound another program writes into a named pipe.
+struct PipeAudioPlayer {
+    path String
+    sampleRate i32
+    channels i32
+    state cells.Cell<pipeState>
+
+    fn Clone(self) PipeAudioPlayer {
+        PipeAudioPlayer { path = text.Copy(self.path) sampleRate = self.sampleRate channels = self.channels state = self.state.Clone() }
+    }
+
+    fn Path(self) String { text.Copy(self.path) }
+
+    /// How many bytes went through since the player was made.
+    fn BytesSeen(self) u64 {
+        cells.Read<pipeState, u64>(self.state, fn(state pipeState) u64 { state.counted + metered(state.meter) })
+    }
+
+    fn Restarts(self) i32 { cells.Read<pipeState, i32>(self.state, fn(state pipeState) i32 { state.restarts }) }
+
+    fn description(self, descriptor i32) String {
+        const forced = cells.Read<pipeState, String>(self.state, fn(state pipeState) String { text.Copy(state.sink) })
+        const chosen = if forced != "" { forced } else { chosenSink() }
+        const target = if chosen != "" { chosen } else { "autoaudiosink" }
+        "fdsrc fd=" + format.I32(descriptor) + " blocksize=4096 ! rawaudioparse use-sink-caps=false format=pcm pcm-format=s16le sample-rate=" +
+            format.I32(self.sampleRate) + " num-channels=" + format.I32(self.channels) +
+            " ! identity name=meter ! audioconvert ! audioresample ! volume name=vol ! " + target
+    }
+
+    fn sink(self, description String) void {
+        self.state.Edit(fn(&state pipeState) void capture(description) { state.sink = text.Copy(description) })
+    }
+
+    fn Start(self) void {
+        const running = cells.Change<pipeState, bool>(self.state, fn(&state pipeState) bool {
+            state.active = true
+            state.chain.IsSome()
+        })
+        if running return
+        const descriptor = self.open()
+        if descriptor < 0 {
+            gio.Warning("singularity-music", "music: cannot open " + self.path)
+            return
+        }
+        const chain = media.ParsePipeline(self.description(descriptor)) else problem {
+            gio.Warning("singularity-music", "music: pipe player: " + problem)
+            return
+        }
+        var volume = chain.Find("vol")
+        var meter Option<media.ByteMeter> = .None
+        match chain.Find("meter") {
+            Some(identity): { meter = media.NewByteMeter(identity) }
+            None: {}
+        }
+        var watch Option<media.BusWatch> = .None
+        const player = self.Clone()
+        match chain.Bus() {
+            Some(bus): {
+                watch = .Some(media.WatchBus($bus, fn(message media.Message) void capture($player) {
+                    const name = message.Name()
+                    if name == "eos" || name == "error" { player.restart() }
+                }))
+            }
+            None: {}
+        }
+        var held Option<media.Element> = .Some(chain.Share())
+        self.state.Edit(fn(&state pipeState) void capture(&held, &volume, &meter, &watch) {
+            state.chain = replace held with .None
+            state.volume = replace volume with .None
+            state.meter = replace meter with .None
+            state.watch = replace watch with .None
+        })
+        self.applyVolume()
+        discard chain.SetState(.Playing)
+    }
+
+    /// The pipe, opened for writing too so that it stays open when its writer leaves.
+    fn open(self) i32 {
+        const kept = cells.Read<pipeState, i32>(self.state, fn(state pipeState) i32 { state.descriptor })
+        if kept >= 0 return kept
+        const opened = linux.OpenToUpdate(self.path) else { return -1 }
+        self.state.Edit(fn(&state pipeState) void capture(opened) { state.descriptor = opened })
+        opened
+    }
+
+    fn teardown(self) void {
+        const chain = cells.Change<pipeState, Option<media.Element>>(self.state, fn(&state pipeState) Option<media.Element> {
+            state.counted += metered(state.meter)
+            state.meter = .None
+            state.watch = .None
+            state.volume = .None
+            replace state.chain with .None
+        }) else { return }
+        discard chain.SetState(.Null)
+    }
+
+    fn restart(self) void {
+        const player = self.Clone()
+        discard sit.AddIdle(sit.PriorityDefault(), fn() bool capture($player) {
+            player.again()
+            false
+        })
+    }
+
+    fn again(self) void {
+        self.teardown()
+        const wait = cells.Change<pipeState, bool>(self.state, fn(&state pipeState) bool {
+            if !state.active || state.retry != 0 return false
+            state.restarts += 1
+            true
+        })
+        if !wait return
+        const player = self.Clone()
+        const retry = sit.AddTimeout(sit.PriorityDefault(), 200, fn() bool capture($player) {
+            const active = cells.Change<pipeState, bool>(player.state, fn(&state pipeState) bool {
+                state.retry = 0
+                state.active
+            })
+            if active { player.Start() }
+            false
+        })
+        self.state.Edit(fn(&state pipeState) void capture(retry) { state.retry = retry })
+    }
+
+    fn Stop(self) void {
+        const retry = cells.Change<pipeState, u32>(self.state, fn(&state pipeState) u32 {
+            const waiting = state.retry
+            state.active = false
+            state.retry = 0
+            waiting
+        })
+        if retry != 0 { discard sit.RemoveSource(retry) }
+        self.teardown()
+        const descriptor = cells.Change<pipeState, i32>(self.state, fn(&state pipeState) i32 {
+            const open = state.descriptor
+            state.descriptor = -1
+            open
+        })
+        if descriptor >= 0 { linux.CloseDescriptor(descriptor) }
+    }
+
+    fn applyVolume(self) void {
+        self.state.With(fn(state pipeState) void {
+            const level = state.level
+            const muted = state.muted
+            cells.Look<media.Element>(state.volume, fn(element media.Element) void capture(level, muted) {
+                discard element.SetReal("volume", level)
+                discard element.SetFlag("mute", muted)
+            })
+        })
+    }
+
+    fn SetVolume(self, volume f64) void {
+        self.state.Edit(fn(&state pipeState) void capture(volume) { state.level = reals.Clamped(volume, 0.0, 1.0) })
+        self.applyVolume()
+    }
+
+    fn SetMuted(self, muted bool) void {
+        self.state.Edit(fn(&state pipeState) void capture(muted) { state.muted = muted })
+        self.applyVolume()
+    }
+}
+
+fn metered(meter Option<media.ByteMeter>) u64 {
+    match meter {
+        Some(found): found.Bytes()
+        None: 0
+    }
+}
+
+fn NewPipeAudioPlayer(path String, sampleRate i32, channels i32) PipeAudioPlayer {
+    PipeAudioPlayer {
+        path = text.Copy(path) sampleRate = sampleRate channels = channels
+        state = cells.NewCell<pipeState>(pipeState {
+            chain = .None volume = .None watch = .None meter = .None counted = 0 retry = 0 active = false level = 1.0 muted = false
+            descriptor = -1 restarts = 0 sink = ""
+        })
+    }
+}

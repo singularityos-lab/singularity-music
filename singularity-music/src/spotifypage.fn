@@ -1,0 +1,736 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.mediasources as mediasources
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// The place of the sidebar that belongs to Spotify.
+fn SpotifySection() String { "spotify-section" }
+
+fn spotifyDownload() String { "https://www.spotify.com/download/linux/" }
+
+fn spotifyDashboard() String { "https://developer.spotify.com/dashboard" }
+
+fn spotifyRedirect() String { "http://127.0.0.1:43019/callback" }
+
+/// A song to play on a device of the service.
+struct RemoteRequest {
+    Player mediasources.RemotePlayer
+    Item mediasources.MediaItem
+    Context Option<mediasources.MediaItem>
+}
+
+struct spotifyState {
+    web Option<mediasources.MediaSource>
+    remote Option<mediasources.RemotePlayer>
+    receiver Option<mediasources.LocalReceiver>
+    configured bool
+    flow String
+}
+
+/// The rows that set up a developer app and sign in.
+struct spotifySetup {
+    root sit.ScrolledWindow
+    client sinty.EntryRow
+    save sit.Button
+    signInRow sinty.ActionRow
+    signIn sit.Button
+    status sit.Label
+    appRow sinty.ActionRow
+    appPlay sit.Button
+    appOpen sit.Button
+}
+
+/// The library of Spotify, the devices that play it, and the setup before the first sign-in.
+struct SpotifyPage {
+    Root sit.Box
+    stack sit.Stack
+    library BrowsePage
+    devices sit.Button
+    devicesLabel sit.Label
+    place sit.Label
+    setup spotifySetup
+    bridge music.SpotifyBridge
+    host mediasources.MediaHost
+    state cells.Cell<spotifyState>
+    OpenUri cells.Signal<String>
+    PlayRemote cells.Signal<RemoteRequest>
+
+    fn Clone(self) SpotifyPage {
+        SpotifyPage {
+            Root = self.Root stack = self.stack library = self.library.Clone() devices = self.devices devicesLabel = self.devicesLabel
+            place = self.place setup = self.setup bridge = self.bridge.Clone() host = self.host.Clone() state = self.state.Clone()
+            OpenUri = self.OpenUri.Clone() PlayRemote = self.PlayRemote.Clone()
+        }
+    }
+
+    fn web(self) Option<mediasources.MediaSource> {
+        cells.Read<spotifyState, Option<mediasources.MediaSource>>(self.state, fn(state spotifyState) Option<mediasources.MediaSource> {
+            keptSource(state.web)
+        })
+    }
+
+    fn remote(self) Option<mediasources.RemotePlayer> {
+        cells.Read<spotifyState, Option<mediasources.RemotePlayer>>(self.state, fn(state spotifyState) Option<mediasources.RemotePlayer> {
+            match state.remote {
+                Some(found): .Some(found.Clone())
+                None: .None
+            }
+        })
+    }
+
+    /// The receiver of this computer, with what it last told.
+    fn receiver(self) Option<mediasources.ReceiverState> {
+        const found = cells.Read<spotifyState, Option<mediasources.LocalReceiver>>(self.state,
+            fn(state spotifyState) Option<mediasources.LocalReceiver> {
+                match state.receiver {
+                    Some(kept): .Some(kept.Clone())
+                    None: .None
+                }
+            }) else { return .None }
+        .Some(found.State())
+    }
+
+    fn showSetupStatus(self, value String) void {
+        self.setup.status.SetLabel(value)
+        self.setup.status.SetVisible(value != "")
+    }
+
+    fn refreshClient(self) void {
+        const page = self.Clone()
+        sinty.AccountsManagerDefault().ListProviders(fn(found Result<col.Vec<sinty.AccountsProviderInfo>, String>) void capture($page) {
+            match found {
+                Ok(providers): {
+                    providers.Each(fn(_at i32, provider sinty.AccountsProviderInfo) void capture(page) {
+                        if provider.Id != "spotify" return
+                        const configured = provider.Configured
+                        page.state.Edit(fn(&state spotifyState) void capture(configured) { state.configured = configured })
+                        if provider.ClientSource == "user" && page.setup.client.Text() == "" { page.setup.client.SetText(provider.ClientId) }
+                    })
+                }
+                Err(problem): { page.showSetupStatus(i18n.Fill1(tr("Online Accounts is not available: %s"), problem)) }
+            }
+            const ready = cells.Read<spotifyState, bool>(page.state, fn(state spotifyState) bool { state.configured })
+            page.setup.signInRow.AsWidget().SetSensitive(ready)
+        })
+    }
+
+    fn saveClient(self) void {
+        const id = texts.TrimSpace(self.setup.client.Text())
+        if id == "" {
+            self.showSetupStatus(tr("Enter the client ID of your Spotify app"))
+            return
+        }
+        const page = self.Clone()
+        sinty.AccountsManagerDefault().SetOauthClient("spotify", id, "", fn(problem String) void capture($page) {
+            page.showSetupStatus(if problem != "" { text.Copy(problem) } else { tr("Client ID saved. Sign in next.") })
+            page.refreshClient()
+        })
+    }
+
+    fn setFlow(self, flow String) void { self.state.Edit(fn(&state spotifyState) void capture(flow) { state.flow = text.Copy(flow) }) }
+
+    fn signIn(self) void {
+        self.setup.signIn.SetSensitive(false)
+        self.showSetupStatus(tr("Waiting for Spotify…"))
+        const page = self.Clone()
+        sinty.AccountsManagerDefault().BeginSignIn("spotify", col.NewMap<String>(),
+            fn(flow String, address String, problem String) void capture($page) {
+                page.setFlow(flow)
+                if problem != "" {
+                    page.setFlow("")
+                    page.setup.signIn.SetSensitive(true)
+                    page.showSetupStatus(problem)
+                    return
+                }
+                const host = page.host.Clone()
+                const url = text.Copy(address)
+                sinty.AccountsManagerDefault().OpenSignInWindow(flow, address, "Spotify", "singularity-account-music-service",
+                    fn(shown bool) void capture($host, $url) { if !shown { host.OpenExternal(url) } })
+            })
+    }
+
+    fn signInFinished(self, flow String, message String) void {
+        const mine = cells.Read<spotifyState, bool>(self.state, fn(state spotifyState) bool capture(flow) { text.Equal(state.flow, flow) })
+        if !mine return
+        self.setFlow("")
+        self.setup.signIn.SetSensitive(true)
+        self.showSetupStatus(if message != "" { text.Copy(message) } else { tr("Signed in. Loading your library…") })
+    }
+
+    /// Shows the library of a source, or the setup when there is none.
+    fn SetWebSource(self, source Option<mediasources.MediaSource>) void {
+        const before = self.web()
+        const found = source else {
+            self.state.Edit(fn(&state spotifyState) void { state.web = .None })
+            self.stack.SetVisibleChildName("setup")
+            self.refreshClient()
+            return
+        }
+        const same = cells.Peek<mediasources.MediaSource, bool>(before, false, fn(kept mediasources.MediaSource) bool capture(found) { kept.Same(found) })
+        if same return
+        self.state.Edit(fn(&state spotifyState) void capture(found) { state.web = .Some(found.Clone()) })
+        self.library.OpenRoot(found, "", "Spotify")
+        self.stack.SetVisibleChildName("library")
+        self.attachDefaultRemote(fn() void {})
+    }
+
+    fn SetReceiver(self, receiver Option<mediasources.LocalReceiver>) void {
+        self.state.Edit(fn(&state spotifyState) void capture(receiver) {
+            state.receiver = match receiver {
+                Some(found): .Some(found.Clone())
+                None: .None
+            }
+        })
+        self.syncDevice()
+    }
+
+    fn Search(self, query String) void {
+        const source = self.web() else { return }
+        if query == "" { self.library.CloseSearch() } else { self.library.OpenSearch(source, query) }
+    }
+
+    fn syncApp(self) void {
+        const row = self.setup.appRow
+        const title = self.bridge.Title()
+        const running = self.bridge.Running()
+        self.setup.appPlay.SetVisible(running && title != "")
+        if running && title != "" {
+            row.SetTitle(title)
+            row.SetSubtitle(self.bridge.Artist())
+            self.setup.appPlay.SetIconName(playIcon(self.bridge.Playing()))
+            self.setup.appOpen.SetLabel(tr("Show"))
+            return
+        }
+        if running {
+            row.SetTitle(tr("Nothing Playing"))
+            row.SetSubtitle(tr("Start a song in Spotify to control it here and with the media keys"))
+            self.setup.appOpen.SetLabel(tr("Show"))
+            return
+        }
+        if music.SpotifyApp().IsSome() || self.bridge.Installed() {
+            row.SetTitle(tr("Spotify Is Closed"))
+            row.SetSubtitle(tr("Open it to control it from Music"))
+            self.setup.appOpen.SetLabel(tr("Open"))
+            return
+        }
+        row.SetTitle(tr("Spotify Is Not Installed"))
+        row.SetSubtitle(tr("Available from Spotify as a snap or as a community Flatpak on Flathub"))
+        self.setup.appOpen.SetLabel(tr("Get Spotify"))
+    }
+
+    /// Finds the player that would play an item; an item that opens elsewhere is opened at once.
+    fn remoteFor(self, item mediasources.MediaItem, $done fn(Result<Option<mediasources.RemotePlayer>, mediasources.MediaProblem>) void) void {
+        const source = self.web()
+        const answer = sinty.NewCallback<Result<Option<mediasources.RemotePlayer>, mediasources.MediaProblem>>($done)
+        const web = source else {
+            answer.Call(.Ok(.None))
+            return
+        }
+        if !web.CanResolve() {
+            answer.Call(.Ok(.None))
+            return
+        }
+        const opened = self.OpenUri.Clone()
+        web.Resolve(item, freshToken(), fn(result Result<mediasources.Playback, mediasources.MediaProblem>) void capture($answer, $opened) {
+            match result {
+                Ok(playback): {
+                    match playback.Kind {
+                        External: {
+                            opened.Emit(playback.Uri)
+                            answer.Call(.Ok(.None))
+                        }
+                        _: { answer.Call(.Ok(playerOf(playback))) }
+                    }
+                }
+                Err(problem): { answer.Call(.Err(problem.Clone())) }
+            }
+        })
+    }
+
+    fn attachRemote(self, remote mediasources.RemotePlayer) void {
+        const before = self.remote()
+        const same = cells.Peek<mediasources.RemotePlayer, bool>(before, false, fn(kept mediasources.RemotePlayer) bool capture(remote) { kept.Same(remote) })
+        if same return
+        self.state.Edit(fn(&state spotifyState) void capture(remote) { state.remote = .Some(remote.Clone()) })
+        const page = self.Clone()
+        discard remote.OnStateChanged(fn() void capture($page) { page.syncDevice() })
+        remote.SetActive(self.Root.GetMapped())
+        self.syncDevice()
+    }
+
+    fn attachDefaultRemote(self, $done fn() void) void {
+        const after = sinty.NewAction($done)
+        const source = self.web() else {
+            after.Call()
+            return
+        }
+        const page = self.Clone()
+        self.remoteFor(mediasources.NewMediaItem(source.Id(), "devices", .Track, ""),
+            fn(found Result<Option<mediasources.RemotePlayer>, mediasources.MediaProblem>) void capture($page, $after) {
+                match found {
+                    Ok(remote): {
+                        cells.Look<mediasources.RemotePlayer>(remote, fn(player mediasources.RemotePlayer) void capture(page) { page.attachRemote(player) })
+                        page.pickDevice()
+                    }
+                    Err(problem): { gio.Debug("singularity-music", "music: spotify devices: " + problem.Message) }
+                }
+                after.Call()
+            })
+    }
+
+    fn syncDevice(self) void {
+        match self.receiver() {
+            Some(mine): {
+                if !mine.Installed {
+                    self.place.SetLabel(tr("librespot is not installed"))
+                    return
+                }
+            }
+            None: {}
+        }
+        const name = cells.Peek<mediasources.RemotePlayer, String>(self.remote(), "", fn(remote mediasources.RemotePlayer) String {
+            deviceName(remote.State().Device)
+        })
+        if name != "" {
+            self.showDevice(name)
+            return
+        }
+        self.devicesLabel.SetLabel(tr("Choose a Device"))
+        self.place.SetLabel("")
+    }
+
+    fn showDevice(self, name String) void {
+        self.devicesLabel.SetLabel(name)
+        self.place.SetLabel(tr("Plays on"))
+    }
+
+    fn showActive(self, devices col.Vec<mediasources.RemoteDevice>) void {
+        var name = ""
+        var found = false
+        devices.Each(fn(_at i32, device mediasources.RemoteDevice) void capture(&name, &found) {
+            if found || !device.Active return
+            found = true
+            name = text.Copy(device.Name)
+        })
+        if found { self.showDevice(name) }
+    }
+
+    fn listDevices(self, $done fn(Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void) void {
+        const answer = sinty.NewCallback<Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>>($done)
+        const remote = self.remote() else {
+            answer.Call(.Ok(col.NewVec<mediasources.RemoteDevice>()))
+            return
+        }
+        remote.Perform(.Devices, fn(found Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void capture($answer) { answer.Call(found) })
+    }
+
+    fn pickDevice(self) void {
+        const page = self.Clone()
+        self.listDevices(fn(found Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void capture($page) {
+            match found {
+                Ok(devices): { page.showActive(devices) }
+                Err(problem): { gio.Debug("singularity-music", "music: spotify devices: " + problem.Message) }
+            }
+        })
+    }
+
+    fn notice(self, message String) void { self.host.ShowMessage("spotify", message) }
+
+    fn startRemote(self, request PlayRequest) void {
+        if request.Items.Len() == 0 return
+        const last = request.Items.Len() - 1
+        const wanted = if request.Start < 0 { 0 } else { request.Start }
+        const item = col.At(request.Items, if wanted > last { last } else { wanted })
+        const page = self.Clone()
+        const played = item.Clone()
+        self.remoteFor(item, fn(found Result<Option<mediasources.RemotePlayer>, mediasources.MediaProblem>) void capture($page, $played) {
+            match found {
+                Ok(remote): {
+                    cells.Look<mediasources.RemotePlayer>(remote, fn(player mediasources.RemotePlayer) void capture(page, played) {
+                        page.attachRemote(player)
+                        page.playOn(player, played)
+                    })
+                }
+                Err(problem): { page.notice(problem.Message) }
+            }
+        })
+    }
+
+    /// Moves the sound to the receiver of this computer when it runs, then plays the item.
+    fn playOn(self, remote mediasources.RemotePlayer, item mediasources.MediaItem) void {
+        const mine = self.receiver() else {
+            self.announce(remote, item)
+            return
+        }
+        if !mine.Running {
+            self.announce(remote, item)
+            return
+        }
+        const name = text.Copy(mine.DeviceName)
+        const page = self.Clone()
+        const player = remote.Clone()
+        const played = item.Clone()
+        self.listDevices(fn(found Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void capture($page, $player, $played, $name) {
+            const device = deviceNamed(found, name) else {
+                page.notice(i18n.Fill1(tr("%s is not ready. Spotify keeps playing on the current device."), name))
+                page.announce(player, played)
+                return
+            }
+            if device.Active {
+                page.announce(player, played)
+                return
+            }
+            const after = page.Clone()
+            const target = player.Clone()
+            const song = played.Clone()
+            player.Perform(.Transfer(mediasources.RemoteTransfer { DeviceId = text.Copy(device.Id) Play = false }),
+                fn(answer Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void capture($after, $target, $song) {
+                    match answer {
+                        Ok(_): {}
+                        Err(problem): { after.notice(problem.Message) }
+                    }
+                    after.announce(target, song)
+                })
+        })
+    }
+
+    fn announce(self, remote mediasources.RemotePlayer, item mediasources.MediaItem) void {
+        self.PlayRemote.Emit(RemoteRequest { Player = remote.Clone() Item = item.Clone() Context = self.contextOf() })
+    }
+
+    /// The album or playlist on show, so the service goes on with its next songs.
+    fn contextOf(self) Option<mediasources.MediaItem> {
+        const level = self.library.Current() else { return .None }
+        const source = self.web() else { return .None }
+        if level.Query != "" return .None
+        if !text.Contains(level.Node, "/playlist/") && !text.Contains(level.Node, "/album/") return .None
+        .Some(mediasources.NewMediaItem(source.Id(), level.Node, .Playlist, level.Title))
+    }
+
+    fn addToQueue(self, item mediasources.MediaItem) void {
+        const source = self.web() else { return }
+        if !source.CanEnqueue() return
+        const page = self.Clone()
+        const opened = self.OpenUri.Clone()
+        source.Enqueue(item, fn(result Result<mediasources.Playback, mediasources.MediaProblem>) void capture($page, $opened) {
+            match result {
+                Ok(playback): {
+                    match playback.Kind {
+                        External: { opened.Emit(playback.Uri) }
+                        _: { page.notice(tr("Added to the Spotify queue")) }
+                    }
+                }
+                Err(problem): { page.notice(problem.Message) }
+            }
+        })
+    }
+
+    fn deviceRow(self, device mediasources.RemoteDevice, popover sit.Popover) sit.Button {
+        const button = sit.NewButton()
+        button.AddCssClass("flat")
+        const row = sit.NewBox(.Horizontal, 10)
+        row.Append(sit.NewImageFromIconName(deviceIcon(device.Kind)))
+        const name = sit.NewLabel(device.Name)
+        name.SetXalign(0.0)
+        name.SetHexpand(true)
+        row.Append(name)
+        if device.Active { row.Append(sit.NewImageFromIconName("object-select-symbolic")) }
+        button.SetChild(row)
+        button.SetSensitive(!device.Restricted)
+        const id = text.Copy(device.Id)
+        const page = self.Clone()
+        discard button.OnClicked(fn() void capture($page, $id, popover) {
+            popover.Popdown()
+            page.transfer(id)
+        })
+        button
+    }
+
+    fn transfer(self, id String) void {
+        const remote = self.remote() else { return }
+        const playing = mediasources.SamePlaybackState(remote.State().State, .Playing)
+        const page = self.Clone()
+        remote.Perform(.Transfer(mediasources.RemoteTransfer { DeviceId = text.Copy(id) Play = playing }),
+            fn(answer Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void capture($page) {
+                match answer {
+                    Ok(_): { page.pickDevice() }
+                    Err(problem): { page.notice(problem.Message) }
+                }
+            })
+    }
+
+    fn showDevices(self) void {
+        if self.remote().IsSome() {
+            self.openDevices()
+            return
+        }
+        const page = self.Clone()
+        self.attachDefaultRemote(fn() void capture($page) { if page.remote().IsSome() { page.openDevices() } })
+    }
+
+    fn openDevices(self) void {
+        const page = self.Clone()
+        self.listDevices(fn(found Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void capture($page) {
+            const popover = sit.NewPopover()
+            popover.SetParent(page.devices)
+            discard popover.OnClosed(fn() void capture(popover) {
+                discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture(popover) {
+                    popover.Unparent()
+                    false
+                })
+            })
+            const box = sit.NewBox(.Vertical, 2)
+            box.SetMarginTop(6)
+            box.SetMarginBottom(6)
+            box.SetMarginStart(6)
+            box.SetMarginEnd(6)
+            box.SetSizeRequest(300, -1)
+            const title = sit.NewLabel(tr("Play On"))
+            title.AddCssClass("heading")
+            title.SetXalign(0.0)
+            title.SetMarginStart(8)
+            box.Append(title)
+            const plain = tr("Spotify streams only to its own apps and devices. Sound comes from the device selected here.")
+            const note = noteLabel(cells.Peek<mediasources.ReceiverState, String>(page.receiver(), plain, fn(mine mediasources.ReceiverState) String {
+                text.Copy(mine.StatusText)
+            }))
+            note.AddCssClass("dim-label")
+            note.AddCssClass("caption")
+            note.SetMarginStart(8)
+            note.SetMarginEnd(8)
+            note.SetMarginBottom(6)
+            box.Append(note)
+            match found {
+                Ok(devices): {
+                    devices.Each(fn(_at i32, device mediasources.RemoteDevice) void capture(page, box, popover) { box.Append(page.deviceRow(device, popover)) })
+                    if devices.Len() == 0 {
+                        const none = noteLabel(tr("No devices. Open Spotify on your phone, a speaker or this computer."))
+                        none.SetMarginStart(8)
+                        box.Append(none)
+                    }
+                    page.showActive(devices)
+                }
+                Err(problem): { box.Append(noteLabel(problem.Message)) }
+            }
+            popover.SetChild(box)
+            popover.Popup()
+        })
+    }
+
+    fn setShown(self, shown bool) void {
+        self.bridge.SetPolling(shown)
+        cells.Look<mediasources.RemotePlayer>(self.remote(), fn(remote mediasources.RemotePlayer) void capture(shown) { remote.SetActive(shown) })
+        if shown { self.refreshClient() }
+    }
+
+    fn openApp(self) void {
+        if music.SpotifyApp().IsSome() || self.bridge.Running() {
+            self.bridge.RaiseOrLaunch()
+            return
+        }
+        self.OpenUri.Emit(spotifyDownload())
+    }
+}
+
+fn playerOf(playback mediasources.Playback) Option<mediasources.RemotePlayer> {
+    match playback.RemotePlayer {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn deviceName(device Option<mediasources.RemoteDevice>) String {
+    cells.Peek<mediasources.RemoteDevice, String>(device, "", fn(found mediasources.RemoteDevice) String { text.Copy(found.Name) })
+}
+
+fn deviceNamed(devices Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>, name String) Option<mediasources.RemoteDevice> {
+    var found Option<mediasources.RemoteDevice> = .None
+    match devices {
+        Ok(all): {
+            all.Each(fn(_at i32, device mediasources.RemoteDevice) void capture(&found, name) {
+                if found.IsNone() && text.Equal(device.Name, name) { found = .Some(device.Clone()) }
+            })
+        }
+        Err(_): {}
+    }
+    found
+}
+
+fn deviceIcon(kind String) String {
+    if kind == "smartphone" return "phone-symbolic"
+    if kind == "computer" return "computer-symbolic"
+    if kind == "tv" return "video-display-symbolic"
+    "audio-speakers-symbolic"
+}
+
+fn noteLabel(value String) sit.Label {
+    const label = sit.NewLabel(value)
+    label.SetWrap(true)
+    label.SetXalign(0.0)
+    label.SetMaxWidthChars(36)
+    label
+}
+
+fn buildSpotifySetup(opened cells.Signal<String>) spotifySetup {
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    const box = sit.NewBox(.Vertical, 0)
+    box.SetHalign(.Center)
+    box.SetMarginBottom(24)
+    box.SetSizeRequest(560, -1)
+
+    const welcome = sinty.NewWelcomePage("singularity-account-music-service", "Spotify",
+        tr("Search Spotify, browse your library and control playback on your phone, speakers or the Spotify app."))
+    welcome.SetSection(true)
+    welcome.SetEmbedded(true)
+    welcome.SetCompact(true)
+    const linked = opened.Clone()
+    welcome.AddAction("applications-engineering", tr("Open the Spotify Developer Dashboard"),
+        tr("Spotify requires a free developer app for each person"), fn() void capture($linked) { linked.Emit(spotifyDashboard()) })
+    box.Append(welcome.Root)
+
+    const steps = sinty.NewPreferencesGroup(tr("Connect Your Spotify App"))
+    steps.SetDescription(tr("On the dashboard create an app, choose Web API, and add the redirect URI below. Then copy its client ID here."))
+    steps.Root.SetMarginTop(12)
+    const status = sit.NewLabel("")
+    const redirect = sinty.NewActionRow(tr("Redirect URI"), spotifyRedirect())
+    const copy = sit.NewButtonFromIconName("edit-copy-symbolic")
+    copy.AddCssClass("flat")
+    copy.SetValign(.Center)
+    copy.SetTooltipText(tr("Copy the Redirect URI"))
+    discard copy.OnClicked(fn() void capture(copy, status) {
+        copy.GetClipboard().SetText(spotifyRedirect())
+        status.SetLabel(tr("Redirect URI copied"))
+        status.SetVisible(true)
+    })
+    redirect.AddSuffix(copy)
+    steps.AddRow(redirect.AsWidget())
+    const client = sinty.NewEntryRow(tr("Client ID"), "")
+    const save = sit.NewButtonWithLabel(tr("Save"))
+    save.SetValign(.Center)
+    client.AddSuffix(save)
+    steps.AddRow(client.AsWidget())
+    const signInRow = sinty.NewActionRow(tr("Sign In"), tr("Spotify asks to allow library access and playback control"))
+    const signIn = sit.NewButtonWithLabel(tr("Sign In"))
+    signIn.AddCssClass("suggested-action")
+    signIn.SetValign(.Center)
+    signInRow.AddSuffix(signIn)
+    steps.AddRow(signInRow.AsWidget())
+    status.AddCssClass("dim-label")
+    status.SetWrap(true)
+    status.SetXalign(0.0)
+    status.SetMarginStart(12)
+    status.SetMarginTop(6)
+    status.SetMarginBottom(6)
+    status.SetVisible(false)
+    steps.AddRow(status)
+    box.Append(steps.Root)
+
+    const group = sinty.NewPreferencesGroup(tr("Spotify App on This Computer"))
+    group.SetDescription(tr("Without a client ID, Music controls the Spotify app. Works with free accounts."))
+    group.Root.SetMarginTop(12)
+    const appRow = sinty.NewActionRow("", "")
+    appRow.SetIconName("singularity-account-music-service")
+    const appPlay = sit.NewButtonFromIconName("media-playback-start-symbolic")
+    appPlay.AddCssClass("flat")
+    appPlay.SetValign(.Center)
+    appPlay.SetTooltipText(tr("Play or Pause"))
+    appRow.AddSuffix(appPlay)
+    const appOpen = sit.NewButtonWithLabel("")
+    appOpen.SetValign(.Center)
+    appRow.AddSuffix(appOpen)
+    group.AddRow(appRow.AsWidget())
+    box.Append(group.Root)
+    scroll.SetChild(box)
+    spotifySetup {
+        root = scroll client = client save = save signInRow = signInRow signIn = signIn status = status appRow = appRow appPlay = appPlay appOpen = appOpen
+    }
+}
+
+fn NewSpotifyPage(bridge music.SpotifyBridge, host mediasources.MediaHost) SpotifyPage {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("music-spotify")
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    const opened = cells.NewSignal<String>()
+    const stack = sit.NewStack()
+    stack.SetVexpand(true)
+    stack.SetTransitionType(.Crossfade)
+    const setup = buildSpotifySetup(opened)
+    discard stack.AddNamed(setup.root, "setup")
+    const library = NewBrowsePage()
+    const picker = sit.NewBox(.Horizontal, 8)
+    const place = sit.NewLabel("")
+    place.AddCssClass("dim-label")
+    place.SetEllipsize(.End)
+    place.SetMaxWidthChars(40)
+    place.SetValign(.Center)
+    picker.Append(place)
+    const devices = sit.NewButton()
+    devices.AddCssClass("pill")
+    devices.SetValign(.Center)
+    devices.SetTooltipText(tr("Choose the Spotify device that plays"))
+    const content = sit.NewBox(.Horizontal, 6)
+    content.Append(sit.NewImageFromIconName("audio-speakers-symbolic"))
+    const devicesLabel = sit.NewLabel(tr("Choose a Device"))
+    content.Append(devicesLabel)
+    devices.SetChild(content)
+    picker.Append(devices)
+    library.SetTrailing(picker)
+    discard stack.AddNamed(library.Root, "library")
+    root.Append(stack)
+
+    const page = SpotifyPage {
+        Root = root stack = stack library = library devices = devices devicesLabel = devicesLabel place = place setup = setup
+        bridge = bridge.Clone() host = host.Clone()
+        state = cells.NewCell<spotifyState>(spotifyState {
+            web = .None remote = .None receiver = .None configured = false flow = ""
+        })
+        OpenUri = opened PlayRemote = cells.NewSignal<RemoteRequest>()
+    }
+    page.connect()
+    page.SetWebSource(.None)
+    page.syncApp()
+    page
+}
+
+methods SpotifyPage {
+    fn connect(self) void {
+        const starter = self.Clone()
+        discard self.library.PlayItems.Connect(fn(request PlayRequest) void capture($starter) { starter.startRemote(request) })
+        const linked = self.OpenUri.Clone()
+        discard self.library.OpenUri.Connect(fn(uri String) void capture($linked) { linked.Emit(uri) })
+        const queued = self.Clone()
+        discard self.library.QueueRemote.Connect(fn(item mediasources.MediaItem) void capture($queued) { queued.addToQueue(item) })
+        const chooser = self.Clone()
+        discard self.devices.OnClicked(fn() void capture($chooser) { chooser.showDevices() })
+        const saver = self.Clone()
+        self.setup.client.OnEntryActivated(fn() void capture($saver) { saver.saveClient() })
+        const pressed = self.Clone()
+        discard self.setup.save.OnClicked(fn() void capture($pressed) { pressed.saveClient() })
+        const signer = self.Clone()
+        discard self.setup.signIn.OnClicked(fn() void capture($signer) { signer.signIn() })
+        const player = self.bridge.Clone()
+        discard self.setup.appPlay.OnClicked(fn() void capture($player) { player.PlayPause() })
+        const opener = self.Clone()
+        discard self.setup.appOpen.OnClicked(fn() void capture($opener) { opener.openApp() })
+        const synced = self.Clone()
+        discard self.bridge.Changed.Connect(fn() void capture($synced) { synced.syncApp() })
+        const mapped = self.Clone()
+        discard self.Root.OnMap(fn() void capture($mapped) { mapped.setShown(true) })
+        const hidden = self.Clone()
+        discard self.Root.OnUnmap(fn() void capture($hidden) { hidden.setShown(false) })
+        const finished = self.Clone()
+        discard sinty.AccountsManagerDefault().OnSignInFinished(fn(flow String, _account String, message String) void capture($finished) {
+            finished.signInFinished(flow, message)
+        })
+    }
+}

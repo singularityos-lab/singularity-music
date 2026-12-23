@@ -1,0 +1,189 @@
+package main
+
+import music
+import reals
+import sinty
+import sinty.cells as cells
+import sit
+import std.format
+
+struct stripState {
+    seeking bool
+    compact bool
+}
+
+/// The strip below the pages with the song that plays and its controls.
+struct TransportStrip {
+    Root sit.Box
+    cover sit.Image
+    coverStack sit.Stack
+    title sit.Label
+    subtitle sit.Label
+    play sit.Button
+    seek sit.Scale
+    time sit.Label
+    Info sit.Button
+    Shuffle sit.ToggleButton
+    Repeat sit.ToggleButton
+    Queue sit.Button
+    Previous sit.Button
+    Next sit.Button
+    state cells.Cell<stripState>
+    SeekRequested cells.Signal<f64>
+
+    fn Clone(self) TransportStrip {
+        TransportStrip {
+            Root = self.Root cover = self.cover coverStack = self.coverStack title = self.title subtitle = self.subtitle play = self.play
+            seek = self.seek time = self.time Info = self.Info Shuffle = self.Shuffle Repeat = self.Repeat Queue = self.Queue
+            Previous = self.Previous Next = self.Next state = self.state.Clone() SeekRequested = self.SeekRequested.Clone()
+        }
+    }
+
+    fn OnPlayPause(self, $handler fn() void) void { discard self.play.OnClicked($handler) }
+
+    /// Leaves the less used controls out of a narrow window.
+    fn FitWidth(self, width i32) void {
+        const compact = cells.Read<stripState, bool>(self.state, fn(state stripState) bool { state.compact })
+        const want = if compact { width < 760 } else { width < 700 }
+        if want == compact return
+        self.state.Edit(fn(&state stripState) void capture(want) { state.compact = want })
+        self.time.SetVisible(!want)
+        self.Shuffle.SetVisible(!want)
+        self.Repeat.SetVisible(!want)
+        self.title.SetWidthChars(if want { 8 } else { 18 })
+    }
+
+    fn SetHasTrack(self, has bool) void {
+        self.play.SetSensitive(has)
+        self.Previous.SetSensitive(has)
+        self.Next.SetSensitive(has)
+        self.seek.SetSensitive(has)
+    }
+
+    fn UpdateTrack(self, track Option<music.TrackInfo>) void {
+        self.SetHasTrack(track.IsSome())
+        match track {
+            Some(found): {
+                self.title.SetLabel(found.Title())
+                self.subtitle.SetLabel(found.Artist())
+                match found.Cover() {
+                    Some(texture): {
+                        self.cover.SetFromPaintable(texture)
+                        self.coverStack.SetVisibleChildName("art")
+                    }
+                    None: { self.coverStack.SetVisibleChildName("icon") }
+                }
+            }
+            None: {
+                self.title.SetLabel(tr("Not Playing"))
+                self.subtitle.SetLabel("")
+                self.coverStack.SetVisibleChildName("icon")
+                self.time.SetLabel("0:00 / 0:00")
+                self.seek.SetValue(0.0)
+            }
+        }
+    }
+
+    fn SetPlaying(self, playing bool) void { self.play.SetIconName(playIcon(playing)) }
+
+    fn SetSeekable(self, seekable bool) void { self.seek.SetSensitive(seekable) }
+
+    fn UpdatePosition(self, position i64, duration i64) void {
+        if cells.Read<stripState, bool>(self.state, fn(state stripState) bool { state.seeking }) return
+        self.time.SetLabel(longClock(position) + " / " + longClock(duration))
+        self.seek.SetValue(shareOf(position, duration))
+    }
+}
+
+fn playIcon(playing bool) String { if playing { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" } }
+
+/// The part of the song that was played, from 0 to 1.
+fn shareOf(position i64, duration i64) f64 { if duration > 0 { reals.Of(position) / reals.Of(duration) } else { 0.0 } }
+
+fn paddedNumber(value i64) String { if value < 10 { "0" + format.I64(value) } else { format.I64(value) } }
+
+/// Minutes and seconds of a time in nanoseconds.
+fn shortClock(time i64) String {
+    const seconds = time / 1000000000
+    format.I64(seconds / 60) + ":" + paddedNumber(seconds % 60)
+}
+
+/// Like the short clock, with hours when there are any.
+fn longClock(time i64) String {
+    const seconds = time / 1000000000
+    if seconds < 3600 return shortClock(time)
+    format.I64(seconds / 3600) + ":" + paddedNumber(seconds / 60 % 60) + ":" + paddedNumber(seconds % 60)
+}
+
+fn NewTransportStrip() TransportStrip {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("music-transport")
+    root.Append(sit.NewSeparator(.Horizontal))
+    const strip = sinty.NewControlStrip(6, 6)
+    root.Append(strip.Box)
+
+    const info = sit.NewButton()
+    info.AddCssClass("flat")
+    info.AddCssClass("music-transport-info")
+    info.SetTooltipText(tr("Show Now Playing (Ctrl+2)"))
+    const infoBox = sit.NewBox(.Horizontal, 10)
+    const coverStack = sit.NewStack()
+    coverStack.AddCssClass("music-transport-cover")
+    coverStack.SetOverflow(.Hidden)
+    coverStack.SetSizeRequest(36, 36)
+    coverStack.SetValign(.Center)
+    const coverIcon = sit.NewImageFromIconName("audio-x-generic")
+    coverIcon.SetPixelSize(32)
+    discard coverStack.AddNamed(coverIcon, "icon")
+    const cover = sit.NewImage()
+    cover.SetPixelSize(36)
+    discard coverStack.AddNamed(cover, "art")
+    infoBox.Append(coverStack)
+    const labels = sit.NewBox(.Vertical, 0)
+    labels.SetValign(.Center)
+    const title = sit.NewLabel(tr("Not Playing"))
+    title.SetXalign(0.0)
+    title.SetEllipsize(.End)
+    title.SetWidthChars(18)
+    title.SetMaxWidthChars(28)
+    title.AddCssClass("heading")
+    const subtitle = sit.NewLabel("")
+    subtitle.SetXalign(0.0)
+    subtitle.SetEllipsize(.End)
+    subtitle.SetMaxWidthChars(28)
+    subtitle.AddCssClass("dim-label")
+    subtitle.AddCssClass("caption")
+    labels.Append(title)
+    labels.Append(subtitle)
+    infoBox.Append(labels)
+    info.SetChild(infoBox)
+    strip.Box.Append(info)
+
+    const previous = strip.AddIconButton("media-skip-backward-symbolic", tr("Previous (Ctrl+Left)"), .None)
+    const play = strip.AddIconButton("media-playback-start-symbolic", tr("Play or Pause (Ctrl+Space)"), .None)
+    const next = strip.AddIconButton("media-skip-forward-symbolic", tr("Next (Ctrl+Right)"), .None)
+    const seek = sit.NewScaleWithRange(.Horizontal, 0.0, 1.0, 0.001)
+    seek.SetDrawValue(false)
+    seek.SetHexpand(true)
+    seek.SetValign(.Center)
+    strip.Box.Append(seek)
+    const time = strip.AddNumericLabel()
+    time.SetLabel("0:00 / 0:00")
+    const shuffle = strip.AddIconToggle("media-playlist-shuffle-symbolic", tr("Shuffle"), .None)
+    const repeat = strip.AddIconToggle("media-playlist-repeat-symbolic", tr("Repeat"), .None)
+    const queue = strip.AddIconButton("view-list-symbolic", tr("Queue (Ctrl+L)"), .None)
+    const made = TransportStrip {
+        Root = root cover = cover coverStack = coverStack title = title subtitle = subtitle play = play seek = seek time = time Info = info
+        Shuffle = shuffle Repeat = repeat Queue = queue Previous = previous Next = next
+        state = cells.NewCell<stripState>(stripState { seeking = false compact = false }) SeekRequested = cells.NewSignal<f64>()
+    }
+    const seeker = made.Clone()
+    discard seek.OnChangeValue(fn(_kind sit.ScrollType, value f64) bool capture($seeker) {
+        seeker.state.Edit(fn(&state stripState) void { state.seeking = true })
+        seeker.SeekRequested.Emit(reals.Clamped(value, 0.0, 1.0))
+        seeker.state.Edit(fn(&state stripState) void { state.seeking = false })
+        false
+    })
+    made.SetHasTrack(false)
+    made
+}

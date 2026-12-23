@@ -1,0 +1,132 @@
+package music
+
+import sinty.cells as cells
+import sinty.mediasources as mediasources
+import sit
+import std.text
+
+/// Everything known about a song in the queue.
+struct TrackFacts {
+    Uri String
+    Title String
+    Artist String
+    Album String
+    /// The length in nanoseconds, 0 while it is not known.
+    Duration i64
+    Cover Option<sit.Texture>
+    SourceId String
+    ItemId String
+    ExternalUrl String
+    Attribution String
+    ImageUrl String
+    Item Option<mediasources.MediaItem>
+    /// Tells whether the address is ready to play.
+    Resolved bool
+}
+
+/// A song of the queue. Every handle reaches the same song.
+struct TrackInfo implements cells.Handle<TrackInfo> {
+    state cells.Cell<TrackFacts>
+
+    fn Clone(self) TrackInfo { TrackInfo { state = self.state.Clone() } }
+
+    fn Same(self, other TrackInfo) bool { self.state.Same(other.state) }
+
+    fn With(self, visit fn(TrackFacts) void) void { self.state.With(visit) }
+
+    fn Edit(self, change fn(&TrackFacts) void) void { self.state.Edit(change) }
+
+    fn word(self, read fn(TrackFacts) String) String { cells.Read<TrackFacts, String>(self.state, read) }
+
+    fn Uri(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.Uri) }) }
+
+    fn Title(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.Title) }) }
+
+    fn Artist(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.Artist) }) }
+
+    fn Album(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.Album) }) }
+
+    fn SourceId(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.SourceId) }) }
+
+    fn ItemId(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.ItemId) }) }
+
+    fn ExternalUrl(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.ExternalUrl) }) }
+
+    fn Attribution(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.Attribution) }) }
+
+    fn ImageUrl(self) String { self.word(fn(facts TrackFacts) String { text.Copy(facts.ImageUrl) }) }
+
+    fn Duration(self) i64 { cells.Read<TrackFacts, i64>(self.state, fn(facts TrackFacts) i64 { facts.Duration }) }
+
+    fn Resolved(self) bool { cells.Read<TrackFacts, bool>(self.state, fn(facts TrackFacts) bool { facts.Resolved }) }
+
+    fn Cover(self) Option<sit.Texture> {
+        cells.Read<TrackFacts, Option<sit.Texture>>(self.state, fn(facts TrackFacts) Option<sit.Texture> { facts.Cover })
+    }
+
+    /// The item of the source the song came from.
+    fn Item(self) Option<mediasources.MediaItem> {
+        cells.Read<TrackFacts, Option<mediasources.MediaItem>>(self.state, fn(facts TrackFacts) Option<mediasources.MediaItem> {
+            clonedItem(facts.Item)
+        })
+    }
+
+    /// The item of the song, made from what is known when it came from a file.
+    fn ToItem(self) mediasources.MediaItem {
+        const known = self.Item()
+        match known {
+            Some(item): { return item }
+            None: {}
+        }
+        const uri = self.Uri()
+        const source = self.SourceId()
+        const id = self.ItemId()
+        const artist = self.Artist()
+        const album = self.Album()
+        var item = mediasources.NewMediaItem(if source != "" { source } else { "local" }, if id != "" { id } else { text.Copy(uri) }, .Track,
+            self.Title())
+        item.Artist = if artist != tr("Unknown Artist") { artist } else { "" }
+        item.Album = if album != tr("Unknown Album") { album } else { "" }
+        item.DurationMs = self.Duration() / 1000000
+        item.StreamUri = uri
+        item
+    }
+}
+
+fn clonedItem(item Option<mediasources.MediaItem>) Option<mediasources.MediaItem> {
+    match item {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+/// Makes a song nothing is known about.
+fn NewTrackInfo() TrackInfo {
+    TrackInfo {
+        state = cells.NewCell<TrackFacts>(TrackFacts {
+            Uri = "" Title = "Unknown Title" Artist = "Unknown Artist" Album = "Unknown Album" Duration = 0 Cover = .None SourceId = ""
+            ItemId = "" ExternalUrl = "" Attribution = "" ImageUrl = "" Item = .None Resolved = true
+        })
+    }
+}
+
+/// Makes the song of an item of a source, which still has to tell its address.
+fn TrackFromItem(item mediasources.MediaItem) TrackInfo {
+    const track = NewTrackInfo()
+    track.Edit(fn(&facts TrackFacts) void capture(item) {
+        facts.Item = .Some(item.Clone())
+        facts.SourceId = text.Copy(item.SourceId)
+        facts.ItemId = text.Copy(item.Id)
+        facts.Title = if item.Title != "" { text.Copy(item.Title) } else { tr("Unknown Title") }
+        const by = if item.Subtitle != "" { text.Copy(item.Subtitle) } else { tr("Unknown Artist") }
+        facts.Artist = if item.Artist != "" { text.Copy(item.Artist) } else { by }
+        facts.Album = if item.Album != "" { text.Copy(item.Album) } else { tr("Unknown Album") }
+        facts.Duration = item.DurationMs * 1000000
+        facts.ExternalUrl = text.Copy(item.ExternalUrl)
+        facts.Attribution = text.Copy(item.Attribution)
+        facts.ImageUrl = text.Copy(item.ImageUrl)
+        facts.Uri = text.Copy(item.StreamUri)
+        facts.Resolved = false
+    })
+    track
+}

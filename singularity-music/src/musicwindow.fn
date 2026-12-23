@@ -1,0 +1,769 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.media as media
+import sinty.mediasources as mediasources
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.format
+import std.text
+import texts
+
+/// A song to start at a moment, playing or paused.
+struct cueState {
+    track Option<music.TrackInfo>
+    position i64
+    play bool
+    pending bool
+}
+
+/// How much of the song that plays was heard.
+struct listenedState {
+    track Option<music.TrackInfo>
+    started i64
+    played i64
+    last i64
+}
+
+struct togetherState {
+    session Option<services.CollabPlayTogether>
+    pending Option<services.CollabPlayTogether>
+    viewOnly bool
+    timer u32
+    serial i32
+    uri String
+}
+
+struct windowState {
+    player music.PlayerBackend
+    remote Option<music.RemoteBackend>
+    isolated Option<music.RemoteBackend>
+    isolatedTrack Option<music.TrackInfo>
+    receiver Option<mediasources.LocalReceiver>
+    pipe Option<music.PipeAudioPlayer>
+    spotifyPage Option<SpotifyPage>
+    mini Option<MiniPlayer>
+    miniMode bool
+    queue Option<queuePopover>
+    repeatMode i32
+    searchTimer u32
+    browseSource String
+    resolving Option<concurrent.CancellationSource>
+    lyricsSearch Option<concurrent.CancellationSource>
+    cue cueState
+    heard listenedState
+    together togetherState
+    signInUrl String
+    signingIn bool
+}
+
+/// The buttons over the pages.
+struct windowBubbles {
+    back sit.Button
+    lyrics sit.Button
+    mini sit.Button
+    share sit.Button
+    together sit.Label
+}
+
+/// The main window: the library, the player and everything that plays.
+struct MusicWindow {
+    App sinty.AppWindow
+    host sinty.AppHost
+    root sit.Stack
+    main sit.Stack
+    bin MediaBin
+    browse BrowsePage
+    listenNow ListenNowPage
+    welcome sinty.WelcomePage
+    transport TransportStrip
+    nowPlaying NowPlayingPage
+    lyrics LyricsView
+    lyricsPane sinty.DetailPane
+    bubbles windowBubbles
+    local music.GstAudioPlayer
+    Queue music.Playlist
+    mpris MprisExporter
+    settings Option<gio.Settings>
+    sourceHost mediasources.MediaHost
+    plugins sinty.AppPluginHost
+    sources mediasources.SourceRegistry
+    library music.MusicLibrary
+    localSource mediasources.MediaSource
+    bridge music.SpotifyBridge
+    state cells.Cell<windowState>
+
+    fn Clone(self) MusicWindow {
+        MusicWindow {
+            App = self.App host = self.host root = self.root main = self.main bin = self.bin.Clone() browse = self.browse.Clone()
+            listenNow = self.listenNow.Clone() welcome = self.welcome transport = self.transport.Clone() nowPlaying = self.nowPlaying.Clone()
+            lyrics = self.lyrics.Clone() lyricsPane = self.lyricsPane bubbles = self.bubbles local = self.local.Clone()
+            Queue = self.Queue.Clone() mpris = self.mpris.Clone() settings = self.settings sourceHost = self.sourceHost.Clone()
+            plugins = self.plugins.Clone() sources = self.sources.Clone() library = self.library.Clone()
+            localSource = self.localSource.Clone() bridge = self.bridge.Clone() state = self.state.Clone()
+        }
+    }
+
+    /// A setting that is on or off, with the value to use when it does not exist.
+    fn setting(self, key String, fallback bool) bool {
+        const settings = self.settings else { return fallback }
+        if !settings.HasKey(key) return fallback
+        settings.GetBoolean(key)
+    }
+
+    fn toast(self, message String) void { self.App.AddToast(sinty.NewToast(message)) }
+
+    fn browseSource(self) String { cells.Read<windowState, String>(self.state, fn(state windowState) String { text.Copy(state.browseSource) }) }
+
+    fn setBrowseSource(self, id String) void { self.state.Edit(fn(&state windowState) void capture(id) { state.browseSource = text.Copy(id) }) }
+
+    fn player(self) music.PlayerBackend {
+        cells.Read<windowState, music.PlayerBackend>(self.state, fn(state windowState) music.PlayerBackend { state.player.Clone() })
+    }
+
+    fn mini(self) Option<MiniPlayer> {
+        cells.Read<windowState, Option<MiniPlayer>>(self.state, fn(state windowState) Option<MiniPlayer> {
+            match state.mini {
+                Some(found): .Some(found.Clone())
+                None: .None
+            }
+        })
+    }
+
+    fn miniMode(self) bool { cells.Read<windowState, bool>(self.state, fn(state windowState) bool { state.miniMode }) }
+
+    fn spotifyPage(self) Option<SpotifyPage> {
+        cells.Read<windowState, Option<SpotifyPage>>(self.state, fn(state windowState) Option<SpotifyPage> {
+            match state.spotifyPage {
+                Some(found): .Some(found.Clone())
+                None: .None
+            }
+        })
+    }
+
+    fn isolated(self) Option<music.RemoteBackend> {
+        cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
+            keptBackend(state.isolated)
+        })
+    }
+
+    fn isolatedTrack(self) Option<music.TrackInfo> {
+        cells.Read<windowState, Option<music.TrackInfo>>(self.state, fn(state windowState) Option<music.TrackInfo> { keptTrack(state.isolatedTrack) })
+    }
+
+    /// Tells whether a device of a service plays, instead of this computer.
+    fn IsolatedActive(self) bool {
+        const backend = self.isolated() else { return false }
+        self.isolatedTrack().IsSome() && backend.Player.Same(self.player())
+    }
+
+    /// The song that plays, here or on a device.
+    fn PlayingTrack(self) Option<music.TrackInfo> {
+        if self.IsolatedActive() return self.isolatedTrack()
+        self.Queue.CurrentTrack()
+    }
+
+    fn Playing(self) bool { self.player().IsPlaying() }
+
+    fn Position(self) i64 { self.player().Position() }
+
+    fn Duration(self) i64 { self.player().Duration() }
+
+    fn RepeatMode(self) i32 { cells.Read<windowState, i32>(self.state, fn(state windowState) i32 { state.repeatMode }) }
+
+    fn Volume(self) f64 { self.nowPlaying.Volume() }
+
+    fn SetVolume(self, value f64) void { self.nowPlaying.SetVolume(value) }
+
+    /// The small window while it is the one on show.
+    fn MiniWindow(self) Option<MiniPlayer> {
+        if !self.miniMode() return .None
+        self.mini()
+    }
+
+    fn syncChrome(self) void {
+        const player = self.root.GetVisibleChildName() == "player"
+        self.bubbles.back.SetVisible(player)
+        self.bubbles.lyrics.SetVisible(player)
+        self.bubbles.mini.SetVisible(player)
+        self.App.SetShowClose(!player)
+    }
+
+    fn showRoot(self, name String) void {
+        self.root.SetVisibleChildName(name)
+        self.syncChrome()
+    }
+
+    fn showBrowse(self) void {
+        self.showRoot("browse")
+        if self.browseSource() == "now" { self.setBrowseSource(music.LocalId()) }
+    }
+
+    fn showPlayer(self) void {
+        if self.PlayingTrack().IsNone() return
+        self.showRoot("player")
+        self.bin.SetActive("now")
+    }
+
+    fn updateWelcome(self) void {
+        var others = false
+        self.sources.Sources().Each(fn(_at i32, source mediasources.MediaSource) void capture(&others, self) {
+            const id = source.Id()
+            if id != music.LocalId() && self.bin.HasSource(id) { others = true }
+        })
+        const empty = self.library.Size() == 0 && !others && self.Queue.Count() == 0
+        if self.main.GetVisibleChildName() == "spotify" return
+        const place = self.browseSource()
+        if empty && (place == music.LocalId() || place == "listen") {
+            self.main.SetVisibleChildName("welcome")
+            return
+        }
+        self.main.SetVisibleChildName(if place == "listen" { "listen" } else { "browse" })
+    }
+
+    fn navigate(self, sourceId String, node String, title String) void {
+        self.showRoot("browse")
+        if sourceId == SpotifySection() {
+            self.setBrowseSource(sourceId)
+            self.ensureSpotifyPage()
+            self.main.SetVisibleChildName("spotify")
+            self.signInSpotify()
+            return
+        }
+        const source = self.sources.Find(sourceId) else { return }
+        self.setBrowseSource(sourceId)
+        self.browse.OpenRoot(source, node, title)
+        self.main.SetVisibleChildName("browse")
+        self.updateWelcome()
+    }
+
+    fn openShelfItem(self, item mediasources.MediaItem) void {
+        const artist = mediasources.ItemKindId(item.Kind) == "artist"
+        const node = if artist { "artists" } else { "albums" }
+        self.setBrowseSource(music.LocalId())
+        self.bin.Choose(music.LocalId(), node)
+        self.browse.OpenInside(self.localSource, node, if artist { tr("Artists") } else { tr("Albums") }, item)
+        self.main.SetVisibleChildName("browse")
+    }
+
+    fn searchLater(self, value String) void {
+        const older = cells.Change<windowState, u32>(self.state, fn(&state windowState) u32 {
+            const running = state.searchTimer
+            state.searchTimer = 0
+            running
+        })
+        if older != 0 { sit.RemoveSource(older) }
+        const window = self.Clone()
+        const query = texts.TrimSpace(value)
+        const timer = sit.AddTimeout(sit.PriorityDefault(), 300, fn() bool capture($window, $query) {
+            window.state.Edit(fn(&state windowState) void { state.searchTimer = 0 })
+            window.search(query)
+            false
+        })
+        self.state.Edit(fn(&state windowState) void capture(timer) { state.searchTimer = timer })
+    }
+
+    fn search(self, query String) void {
+        self.showRoot("browse")
+        const place = self.browseSource()
+        if place == SpotifySection() {
+            match self.spotifyPage() {
+                Some(page): { page.Search(query) }
+                None: {}
+            }
+            return
+        }
+        const source = match self.sources.Find(place) {
+            Some(found): found
+            None: self.localSource.Clone()
+        }
+        if query == "" {
+            self.browse.CloseSearch()
+            if place == "listen" { self.updateWelcome() }
+            return
+        }
+        if !source.CanSearch() return
+        self.main.SetVisibleChildName("browse")
+        self.browse.OpenSearch(source, query)
+    }
+
+    fn openUri(self, uri String) void {
+        if uri == "music:open-files" {
+            self.OpenFiles()
+            return
+        }
+        if uri == "settings:accounts" {
+            if !sinty.OpenSettings("accounts") { gio.Warning("singularity-music", "music: the desktop does not answer") }
+            return
+        }
+        if uri == "settings:app" {
+            if !sinty.OpenAppSettings("dev.sinty.music") { gio.Warning("singularity-music", "music: the desktop does not answer") }
+            return
+        }
+        self.sourceHost.OpenExternal(uri)
+    }
+
+    fn toggleLyrics(self) void {
+        const shown = !self.lyricsPane.RevealPanel()
+        self.lyricsPane.SetRevealPanel(shown)
+        markAccent(self.bubbles.lyrics, shown)
+    }
+
+    fn toggleMini(self) void {
+        if self.miniMode() {
+            self.leaveMini()
+            return
+        }
+        const mini = self.openMini()
+        mini.Window.Present()
+        self.App.Window.SetVisible(false)
+        self.state.Edit(fn(&state windowState) void { state.miniMode = true })
+    }
+
+    fn leaveMini(self) void {
+        self.state.Edit(fn(&state windowState) void { state.miniMode = false })
+        match self.mini() {
+            Some(mini): { mini.Window.SetVisible(false) }
+            None: {}
+        }
+        self.App.Present()
+    }
+
+    fn openMini(self) MiniPlayer {
+        match self.mini() {
+            Some(found): { return found }
+            None: {}
+        }
+        const mini = NewMiniPlayer(self.host)
+        const toggler = self.Clone()
+        discard mini.Play.OnClicked(fn() void capture($toggler) { toggler.togglePlay() })
+        const older = self.Clone()
+        discard mini.Previous.OnClicked(fn() void capture($older) { older.PreviousTrack() })
+        const newer = self.Clone()
+        discard mini.Next.OnClicked(fn() void capture($newer) { newer.NextTrack() })
+        const seeker = self.Clone()
+        discard mini.SeekRequested.Connect(fn(share f64) void capture($seeker) { seeker.seekShare(share) })
+        const expander = self.Clone()
+        discard mini.Expand.OnClicked(fn() void capture($expander) { expander.leaveMini() })
+        mini.UpdateTrack(self.PlayingTrack())
+        mini.UpdatePlayback(self.Playing())
+        self.state.Edit(fn(&state windowState) void capture(mini) { state.mini = .Some(mini.Clone()) })
+        mini
+    }
+
+    /// Asks for audio files and adds them to the queue.
+    fn OpenFiles(self) void {
+        const dialog = sit.NewFileDialog()
+        dialog.SetTitle(tr("Open Audio Files"))
+        const filter = sit.NewFileFilter()
+        filter.SetName(tr("Audio Files"))
+        filter.AddMimeType("audio/*")
+        dialog.SetFilters([filter])
+        const window = self.Clone()
+        dialog.OpenMultipleAsync(.Some(self.App.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($window) {
+            const picked = asked.OpenMultipleFinish($result) else { return }
+            var files = $picked
+            var uris = texts.NewList()
+            while true {
+                const uri = files.PopFront() else { break }
+                uris.Append(uri)
+            }
+            window.OpenUris(uris)
+        })
+    }
+
+    fn chooseFolder(self) void {
+        const dialog = sit.NewFileDialog()
+        dialog.SetTitle(tr("Choose Music Folder"))
+        const window = self.Clone()
+        dialog.SelectFolderAsync(.Some(self.App.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($window) {
+            const uri = asked.SelectFolderFinish($result) else { return }
+            const folder = gio.FilenameFromUri(uri) else { return }
+            match window.settings {
+                Some(settings): { discard settings.SetString("library-folder", folder.Filename) }
+                None: {
+                    window.library.SetFolder(folder.Filename)
+                    window.library.Invalidate()
+                }
+            }
+            window.main.SetVisibleChildName("browse")
+            window.browse.Reload()
+        })
+    }
+
+    fn updateActions(self) void {
+        const hasTrack = self.PlayingTrack().IsSome()
+        for name in ["play-pause", "previous", "next", "stop", "skip-back", "skip-forward", "share"] { self.App.EnableCommand(name, hasTrack) }
+        self.bubbles.share.SetVisible(hasTrack)
+        const hasList = self.Queue.Count() > 0
+        for name in ["clear-playlist", "playlist", "mini-player", "now-playing"] { self.App.EnableCommand(name, hasList) }
+        self.bin.ShowNowPlaying(hasList || self.IsolatedActive())
+        self.transport.Queue.SetSensitive(hasList)
+    }
+
+    /// Changes the repeat mode: 0 off, 1 all the songs, 2 one song.
+    fn SetRepeatMode(self, wanted i32) void {
+        const mode = if wanted < 0 { 0 } else { if wanted > 2 { 2 } else { wanted } }
+        self.state.Edit(fn(&state windowState) void capture(mode) { state.repeatMode = mode })
+        self.Queue.SetRepeatAll(mode == 1)
+        self.Queue.SetRepeatOne(mode == 2)
+        self.nowPlaying.SetRepeatState(mode)
+        self.transport.Repeat.SetActive(mode != 0)
+        self.transport.Repeat.SetIconName(repeatIcon(mode))
+        self.App.SetChoice("repeat", repeatName(mode))
+    }
+
+    fn cycleRepeat(self) void { self.SetRepeatMode((self.RepeatMode() + 1) % 3) }
+
+    fn SetShuffle(self, on bool) void {
+        if on == self.Queue.Shuffle() return
+        self.Queue.SetShuffle(on)
+        self.nowPlaying.SetShuffleActive(on)
+        if self.transport.Shuffle.GetActive() != on { self.transport.Shuffle.SetActive(on) }
+        self.App.SetToggle("shuffle", on)
+    }
+
+    fn toggleShuffle(self) void { self.SetShuffle(!self.Queue.Shuffle()) }
+
+    /// Stops what plays and lets go of the sources; the window is not used after this.
+    fn Release(self) void {
+        self.stopTogether()
+        self.player().Stop()
+        self.local.Player.Stop()
+        self.bridge.SetPolling(false)
+        self.mpris.Stop()
+        const pipe = cells.Change<windowState, Option<music.PipeAudioPlayer>>(self.state, fn(&state windowState) Option<music.PipeAudioPlayer> {
+            replace state.pipe with .None
+        })
+        cells.Look<music.PipeAudioPlayer>(pipe, fn(player music.PipeAudioPlayer) void { player.Stop() })
+        self.sources.Shutdown()
+        match self.mini() {
+            Some(mini): { mini.Window.Destroy() }
+            None: {}
+        }
+    }
+}
+
+fn repeatName(mode i32) String {
+    if mode == 1 return "all"
+    if mode == 2 return "one"
+    "none"
+}
+
+fn repeatNumber(name String) i32 {
+    if name == "all" return 1
+    if name == "one" return 2
+    0
+}
+
+fn keptBackend(backend Option<music.RemoteBackend>) Option<music.RemoteBackend> {
+    match backend {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn sameTrack(first Option<music.TrackInfo>, second music.TrackInfo) bool {
+    cells.Peek<music.TrackInfo, bool>(first, false, fn(track music.TrackInfo) bool capture(second) { track.Same(second) })
+}
+
+fn freshWindowState(player music.PlayerBackend) windowState {
+    windowState {
+        player = player.Clone() remote = .None isolated = .None isolatedTrack = .None receiver = .None pipe = .None spotifyPage = .None
+        mini = .None miniMode = false queue = .None repeatMode = 0 searchTimer = 0 browseSource = music.LocalId() resolving = .None
+        lyricsSearch = .None cue = cueState { track = .None position = 0 play = false pending = false }
+        heard = listenedState { track = .None started = 0 played = 0 last = -1 }
+        together = togetherState { session = .None pending = .None viewOnly = false timer = 0 serial = 0 uri = "" } signInUrl = ""
+        signingIn = false
+    }
+}
+
+/// Opens the window with the songs of a library.
+fn NewMusicWindow(host sinty.AppHost, library music.MusicLibrary) MusicWindow {
+    const app = host.NewWindow(tr("Music"), 1060, 680)
+    const settings = sinty.SafeSettings("dev.sinty.music")
+    const local = music.NewGstAudioPlayer()
+    const agent = "Singularity-Music/0.1 ( https://github.com/singularityos-lab )"
+    const sourceHost = mediasources.NewAppMediaHost("dev.sinty.music", mediasources.KindAudio(), agent)
+    sourceHost.AttachWindow(app.Window)
+    SetArtworkAgent(agent)
+    const plugins = sinty.NewAppPluginHost("dev.sinty.music", "music", sinty.PluginSettings())
+    app.SetFlat(true)
+    app.SetShowClose(true)
+
+    const opening = cells.NewSignal0()
+    const searching = cells.NewSignal<String>()
+    const opener = opening.Clone()
+    const searcher = searching.Clone()
+    const bin = NewMediaBin(fn() void capture($opener) { opener.Emit() }, fn(value String) void capture($searcher) { searcher.Emit(value) })
+    app.SetSidebar(bin.Sidebar.Root)
+    app.SetSidebarVisible(true)
+
+    const root = sit.NewStack()
+    root.SetTransitionType(.Crossfade)
+    root.SetTransitionDuration(200)
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    const column = sit.NewBox(.Vertical, 0)
+    const pages = sit.NewStack()
+    pages.SetVexpand(true)
+    pages.SetTransitionType(.Crossfade)
+    pages.SetTransitionDuration(150)
+    const browse = NewBrowsePage()
+    browse.WatchWindow(app)
+    discard pages.AddNamed(browse.Root, "browse")
+    const listenNow = NewListenNowPage()
+    discard pages.AddNamed(listenNow.Root, "listen")
+    const welcome = sinty.NewWelcomePage("dev.sinty.music", tr("Music"), tr("Play your music collection"))
+    discard pages.AddNamed(welcome.Root, "welcome")
+    column.Append(pages)
+    const transport = NewTransportStrip()
+    column.Append(transport.Root)
+    discard root.AddNamed(column, "browse")
+    const nowPlaying = NewNowPlayingPage()
+    const lyrics = NewLyricsView()
+    const lyricsPane = sinty.NewDetailPane(nowPlaying.Root)
+    lyricsPane.SetPanelWidth(280)
+    lyricsPane.SetPanel(lyrics.Root)
+    discard root.AddNamed(lyricsPane.Widget, "player")
+
+    const pressed = cells.NewSignal<String>()
+    const bubbles = windowBubbles {
+        back = bubbleButton(app, pressed, "go-previous-symbolic", tr("Library (Ctrl+1)"), "library")
+        lyrics = bubbleButton(app, pressed, "format-justify-left-symbolic", tr("Lyrics (Ctrl+Y)"), "lyrics")
+        mini = bubbleButton(app, pressed, "go-down-symbolic", tr("Mini Player"), "mini")
+        share = bubbleButton(app, pressed, "singularity-share-symbolic", tr("Share"), "share")
+        together = app.AddBubbleLabel("", false)
+    }
+    bubbles.together.SetTooltipText(tr("People Listening"))
+    bubbles.together.SetVisible(false)
+    root.SetVisibleChildName("browse")
+    app.SetContent(root)
+
+    const window = MusicWindow {
+        App = app host = host root = root main = pages bin = bin browse = browse listenNow = listenNow welcome = welcome
+        transport = transport nowPlaying = nowPlaying lyrics = lyrics lyricsPane = lyricsPane bubbles = bubbles local = local
+        Queue = music.NewPlaylist() mpris = NewMprisExporter() settings = settings sourceHost = sourceHost plugins = plugins
+        sources = mediasources.NewSourceRegistry(sourceHost, .Some(plugins.Clone())) library = library.Clone()
+        localSource = music.NewLocalSource(library) bridge = music.NewSpotifyBridge()
+        state = cells.NewCell<windowState>(freshWindowState(local.Player))
+    }
+    const chooser = window.Clone()
+    discard opening.Connect(fn() void capture($chooser) { chooser.OpenFiles() })
+    const finder = window.Clone()
+    discard searching.Connect(fn(value String) void capture($finder) { finder.searchLater(value) })
+    const reacting = window.Clone()
+    discard pressed.Connect(fn(name String) void capture($reacting) { reacting.press(name) })
+    window.syncChrome()
+    window.startMpris()
+    window.followSettings()
+    window.connectPages()
+    window.connectPlayers()
+    window.addCommands()
+    window.connectSources()
+    window.listenNow.SetSource(window.localSource)
+    window.bin.SetActive("listen")
+    window.setBrowseSource("listen")
+    window.browse.OpenRoot(window.localSource, "songs", tr("Songs"))
+    window.updateWelcome()
+    window
+}
+
+fn bubbleButton(app sinty.AppWindow, pressed cells.Signal<String>, icon String, tooltip String, name String) sit.Button {
+    const signal = pressed.Clone()
+    const pick = text.Copy(name)
+    app.AddBubbleIcon(icon, tooltip, fn() void capture($signal, $pick) { signal.Emit(pick) })
+}
+
+methods MusicWindow {
+    fn press(self, name String) void {
+        if name == "library" { self.showBrowse() }
+        if name == "lyrics" { self.toggleLyrics() }
+        if name == "mini" { self.toggleMini() }
+        if name == "share" { self.showShareMenu() }
+    }
+
+    fn startMpris(self) void {
+        const window = self.Clone()
+        self.mpris.Start(fn(command media.MprisCommand) void capture($window) {
+            match command {
+                PlayPause: { window.togglePlay() }
+                Next: { window.NextTrack() }
+                Previous: { window.PreviousTrack() }
+                Play: { if window.PlayingTrack().IsSome() && !window.Playing() { window.player().Play() } }
+                Pause: { if window.Playing() { window.player().Pause() } }
+                Stop: { window.StopPlayback() }
+                Seek(offset): { window.seek(atLeastZero(window.Position() + offset * 1000)) }
+                SetPosition(wanted): { window.seek(atLeastZero(wanted.Position * 1000)) }
+                _: {}
+            }
+        })
+    }
+
+    fn followSettings(self) void {
+        const settings = self.settings else { return }
+        self.library.SetFolder(settings.GetString("library-folder"))
+        const window = self.Clone()
+        discard settings.OnChanged("library-folder", fn(_key String) void capture($window, settings) {
+            window.library.SetFolder(settings.GetString("library-folder"))
+            window.library.Invalidate()
+            window.browse.RefreshIfShowing(music.LocalId())
+        })
+        const rows = self.Clone()
+        discard settings.OnChanged("show-spotify", fn(_key String) void capture($rows) { rows.updateSpotifyRow() })
+    }
+
+    fn connectPages(self) void {
+        const visitor = self.Clone()
+        discard self.bin.Navigate.Connect(fn(place Destination) void capture($visitor) { visitor.navigate(place.SourceId, place.Node, place.Title) })
+        const playing = self.Clone()
+        discard self.bin.NowPlayingSelected.Connect(fn() void capture($playing) { playing.showPlayer() })
+        const listening = self.Clone()
+        discard self.bin.ListenNowSelected.Connect(fn() void capture($listening) {
+            listening.showRoot("browse")
+            listening.setBrowseSource("listen")
+            listening.updateWelcome()
+        })
+        const player = self.Clone()
+        discard self.browse.PlayItems.Connect(fn(request PlayRequest) void capture($player) { player.playItems(request) })
+        const queued = self.Clone()
+        discard self.browse.EnqueueItems.Connect(fn(request EnqueueRequest) void capture($queued) { queued.enqueue(request) })
+        const linked = self.Clone()
+        discard self.browse.OpenUri.Connect(fn(uri String) void capture($linked) { linked.openUri(uri) })
+        const starter = self.Clone()
+        discard self.listenNow.PlayItems.Connect(fn(request PlayRequest) void capture($starter) { starter.playItems(request) })
+        const shelf = self.Clone()
+        discard self.listenNow.OpenItem.Connect(fn(item mediasources.MediaItem) void capture($shelf) { shelf.openShelfItem(item) })
+
+        const opener = self.Clone()
+        self.welcome.AddAction("folder-open", tr("Open Files"), tr("Add audio files or entire folders to the queue."), fn() void capture($opener) { opener.OpenFiles() })
+        const chooser = self.Clone()
+        self.welcome.AddAction("folder-music", tr("Choose Music Folder"), tr("Show the songs of a folder in the library."),
+            fn() void capture($chooser) { chooser.chooseFolder() })
+        const accounts = self.Clone()
+        self.welcome.AddAction("network-server", tr("Add a Music Service"), tr("Connect Jellyfin, Navidrome or ListenBrainz in Online Accounts."),
+            fn() void capture($accounts) { accounts.openUri("settings:accounts") })
+
+        const pane = self.bubbles.lyrics
+        self.lyricsPane.OnPanelClosed(fn() void capture(pane) { pane.RemoveCssClass("accent") })
+        const people = sit.NewGestureClick()
+        const shown = self.Clone()
+        discard people.OnReleased(fn(_presses i32, _x f64, _y f64) void capture($shown) { shown.showPeopleMenu() })
+        self.bubbles.together.AddController(people)
+        const strip = self.transport.Clone()
+        const native = self.App.Window
+        discard native.OnAllocated(fn() void capture($strip, native) { strip.FitWidth(native.GetWidth()) })
+    }
+
+    fn connectPlayers(self) void {
+        const toggler = self.Clone()
+        self.transport.OnPlayPause(fn() void capture($toggler) { toggler.togglePlay() })
+        const older = self.Clone()
+        discard self.transport.Previous.OnClicked(fn() void capture($older) { older.PreviousTrack() })
+        const newer = self.Clone()
+        discard self.transport.Next.OnClicked(fn() void capture($newer) { newer.NextTrack() })
+        const seeker = self.Clone()
+        discard self.transport.SeekRequested.Connect(fn(share f64) void capture($seeker) { seeker.seekShare(share) })
+        const opener = self.Clone()
+        discard self.transport.Info.OnClicked(fn() void capture($opener) { opener.showPlayer() })
+        const shuffler = self.Clone()
+        discard self.transport.Shuffle.OnToggled(fn() void capture($shuffler) { shuffler.SetShuffle(shuffler.transport.Shuffle.GetActive()) })
+        const repeater = self.Clone()
+        discard self.transport.Repeat.OnClicked(fn() void capture($repeater) { repeater.cycleRepeat() })
+        const listed = self.Clone()
+        discard self.transport.Queue.OnClicked(fn() void capture($listed) { listed.showQueue(.Some(listed.transport.Queue)) })
+
+        const page = self.nowPlaying.Clone()
+        const starter = self.Clone()
+        discard page.Play.OnClicked(fn() void capture($starter) { starter.togglePlay() })
+        const earlier = self.Clone()
+        discard page.Previous.OnClicked(fn() void capture($earlier) { earlier.PreviousTrack() })
+        const later = self.Clone()
+        discard page.Next.OnClicked(fn() void capture($later) { later.NextTrack() })
+        const mixer = self.Clone()
+        discard page.Shuffle.OnClicked(fn() void capture($mixer) { mixer.toggleShuffle() })
+        const cycler = self.Clone()
+        discard page.Repeat.OnClicked(fn() void capture($cycler) { cycler.cycleRepeat() })
+        const mover = self.Clone()
+        discard page.SeekRequested.Connect(fn(share f64) void capture($mover) { mover.seekShare(share) })
+        const louder = self.Clone()
+        discard page.VolumeChanged.Connect(fn(value f64) void capture($louder) { louder.applyVolume(value) })
+        const shown = self.Clone()
+        discard page.Queue.OnClicked(fn() void capture($shown) { shown.showQueue(.Some(shown.nowPlaying.Queue)) })
+        self.connectBackend(self.local.Player)
+        self.connectQueue()
+    }
+
+    fn command(self, name String, $run fn(MusicWindow) void) void {
+        const window = self.Clone()
+        self.App.AddCommand(name, fn() void capture($window, $run) { run(window) })
+    }
+
+    fn addCommands(self) void {
+        self.command("open", fn(window MusicWindow) void { window.OpenFiles() })
+        self.command("play-pause", fn(window MusicWindow) void { window.togglePlay() })
+        self.command("previous", fn(window MusicWindow) void { window.PreviousTrack() })
+        self.command("next", fn(window MusicWindow) void { window.NextTrack() })
+        self.command("stop", fn(window MusicWindow) void { window.stop() })
+        self.command("skip-back", fn(window MusicWindow) void { window.skip(-10) })
+        self.command("skip-forward", fn(window MusicWindow) void { window.skip(10) })
+        const shared = self.Clone()
+        services.AddShareAction(self.App, "share", fn() Option<services.ShareContent> capture($shared) { shared.shareContent() })
+        const shuffler = self.Clone()
+        self.App.AddToggleCommand("shuffle", self.Queue.Shuffle(), fn(on bool) void capture($shuffler) { shuffler.SetShuffle(on) })
+        const repeater = self.Clone()
+        self.App.AddChoiceCommand("repeat", "none", fn(mode String) void capture($repeater) { repeater.SetRepeatMode(repeatNumber(mode)) })
+        self.command("volume-up", fn(window MusicWindow) void { window.SetVolume(window.Volume() + 0.1) })
+        self.command("volume-down", fn(window MusicWindow) void { window.SetVolume(window.Volume() - 0.1) })
+        const quiet = self.Clone()
+        self.App.AddToggleCommand("mute", false, fn(on bool) void capture($quiet) { quiet.player().SetMuted(on) })
+        self.command("clear-playlist", fn(window MusicWindow) void { window.Queue.Clear() })
+        self.command("playlist", fn(window MusicWindow) void { window.showQueue(.None) })
+        self.command("mini-player", fn(window MusicWindow) void { window.toggleMini() })
+        self.command("close", fn(window MusicWindow) void { window.App.Window.Close() })
+        self.command("library", fn(window MusicWindow) void { window.showBrowse() })
+        self.command("now-playing", fn(window MusicWindow) void { window.showPlayer() })
+        self.command("find", fn(window MusicWindow) void {
+            window.showBrowse()
+            window.App.SetSidebarVisible(true)
+            window.bin.FocusSearch()
+        })
+        self.command("lyrics", fn(window MusicWindow) void { window.toggleLyrics() })
+        self.updateActions()
+    }
+
+    fn shareContent(self) Option<services.ShareContent> {
+        const track = self.Queue.CurrentTrack() else { return .None }
+        const uri = track.Uri()
+        var addresses = texts.NewList()
+        if text.StartsWith(uri, "file://") {
+            addresses.Append(uri)
+            return .Some(services.ShareContentForFiles(addresses))
+        }
+        const link = track.ExternalUrl()
+        if link != "" {
+            addresses.Append(link)
+            return .Some(services.ShareContentForUris(addresses, track.Title()))
+        }
+        if uri == "" return .None
+        addresses.Append(uri)
+        .Some(services.ShareContentForUris(addresses, track.Title()))
+    }
+}
+
+fn atLeastZero(value i64) i64 { if value > 0 { value } else { 0 } }
+
+fn addedMessage(count i32) String { i18n.Fill1(trN("Added %d song to the queue", "Added %d songs to the queue", count), format.I32(count)) }
+
+fn oneText(value String) texts.List {
+    var list = texts.NewList()
+    list.Append(text.Copy(value))
+    list
+}
+

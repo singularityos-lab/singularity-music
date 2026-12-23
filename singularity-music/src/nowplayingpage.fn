@@ -1,0 +1,364 @@
+package main
+
+import music
+import reals
+import sinty
+import sinty.cells as cells
+import sit
+import sinty.numeric as num
+import std.text
+
+struct nowState {
+    background Option<sit.Texture>
+    accent Option<sit.CssProvider>
+    seeking bool
+}
+
+/// The page with the large cover of the song that plays, over a dim copy of it.
+struct NowPlayingPage {
+    Root sit.Overlay
+    backdrop sinty.CustomWidget
+    coverStack sit.Stack
+    cover sit.Picture
+    title sit.Label
+    artist sit.Label
+    album sit.Label
+    seek sit.Scale
+    position sit.Label
+    duration sit.Label
+    Play sit.Button
+    Shuffle sit.Button
+    Previous sit.Button
+    Next sit.Button
+    Repeat sit.Button
+    /// The button the queue opens at.
+    Queue sit.Button
+    volume sit.Scale
+    state cells.Cell<nowState>
+    SeekRequested cells.Signal<f64>
+    VolumeChanged cells.Signal<f64>
+
+    fn Clone(self) NowPlayingPage {
+        NowPlayingPage {
+            Root = self.Root backdrop = self.backdrop coverStack = self.coverStack cover = self.cover title = self.title
+            artist = self.artist album = self.album seek = self.seek position = self.position duration = self.duration Play = self.Play
+            Shuffle = self.Shuffle Previous = self.Previous Next = self.Next Repeat = self.Repeat Queue = self.Queue volume = self.volume
+            state = self.state.Clone() SeekRequested = self.SeekRequested.Clone() VolumeChanged = self.VolumeChanged.Clone()
+        }
+    }
+
+    fn Volume(self) f64 { self.volume.GetValue() }
+
+    fn SetVolume(self, value f64) void { self.volume.SetValue(reals.Clamped(value, 0.0, 1.0)) }
+
+    fn UpdateTrack(self, track Option<music.TrackInfo>) void {
+        const found = track else {
+            self.title.SetLabel(tr("No track playing"))
+            self.artist.SetLabel("")
+            self.album.SetLabel("")
+            self.showCover(.None)
+            return
+        }
+        self.title.SetLabel(found.Title())
+        self.artist.SetLabel(found.Artist())
+        const album = found.Album()
+        self.album.SetLabel(if album != tr("Unknown Album") { album } else { "" })
+        self.showCover(found.Cover())
+    }
+
+    fn showCover(self, cover Option<sit.Texture>) void {
+        match cover {
+            Some(texture): {
+                self.cover.SetPaintable(texture)
+                self.coverStack.SetVisibleChildName("art")
+                self.setBackground(cover)
+                self.setAccent(coverAccent(texture))
+            }
+            None: {
+                self.coverStack.SetVisibleChildName("icon")
+                self.setBackground(.None)
+                self.setAccent(.None)
+            }
+        }
+    }
+
+    fn UpdatePosition(self, position i64, duration i64) void {
+        if duration <= 0 || cells.Read<nowState, bool>(self.state, fn(state nowState) bool { state.seeking }) return
+        self.position.SetLabel(shortClock(position))
+        self.duration.SetLabel(shortClock(duration))
+        self.seek.SetValue(shareOf(position, duration))
+    }
+
+    fn ResetPosition(self) void {
+        self.position.SetLabel(shortClock(0))
+        self.duration.SetLabel(shortClock(0))
+        self.seek.SetValue(0.0)
+    }
+
+    fn SetPlaying(self, playing bool) void { self.Play.SetIconName(playIcon(playing)) }
+
+    fn SetShuffleActive(self, active bool) void { markAccent(self.Shuffle, active) }
+
+    /// Shows the repeat mode: 0 off, 1 all the songs, 2 one song.
+    fn SetRepeatState(self, mode i32) void {
+        self.Repeat.SetIconName(repeatIcon(mode))
+        markAccent(self.Repeat, mode != 0)
+    }
+
+    fn setBackground(self, texture Option<sit.Texture>) void {
+        self.state.Edit(fn(&state nowState) void capture(texture) { state.background = texture })
+        if texture.IsSome() { self.Root.AddCssClass("has-art") } else { self.Root.RemoveCssClass("has-art") }
+        self.backdrop.Redraw()
+    }
+
+    fn setAccent(self, color Option<sinty.Color>) void {
+        const display = sit.DisplayGetDefault() else { return }
+        const older = cells.Change<nowState, Option<sit.CssProvider>>(self.state, fn(&state nowState) Option<sit.CssProvider> {
+            replace state.accent with .None
+        })
+        match older {
+            Some(provider): { sit.StyleContextRemoveProviderForDisplay(display, provider) }
+            None: {}
+        }
+        const accent = color else { return }
+        const provider = sit.NewCssProvider()
+        provider.LoadFromString(accentCss(sinty.ColorHex(accent)))
+        sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityUser() + 10)
+        self.state.Edit(fn(&state nowState) void capture(provider) { state.accent = .Some(provider) })
+    }
+
+    fn draw(self, snapshot sinty.Snapshot, width f64, height f64) void {
+        const found = cells.Read<nowState, Option<sit.Texture>>(self.state, fn(state nowState) Option<sit.Texture> { state.background })
+        const texture = found else { return }
+        const across = f64.From(texture.GetWidth())
+        const down = f64.From(texture.GetHeight())
+        if across <= 0.0 || down <= 0.0 return
+        const scale = reals.Larger(width / across, height / down)
+        const drawnWidth = across * scale
+        const drawnHeight = down * scale
+        snapshot.PushClip(0.0, 0.0, width, height)
+        snapshot.PushOpacity(0.25)
+        snapshot.Native.AppendScaledTexture(texture, .Good, (width - drawnWidth) / 2.0, (height - drawnHeight) / 2.0, drawnWidth, drawnHeight)
+        snapshot.Pop()
+        snapshot.Fill(sinty.Rgba(0.04, 0.02, 0.07, 0.62), 0.0, 0.0, width, height)
+        snapshot.Pop()
+    }
+}
+
+fn markAccent(button sit.Button, active bool) void { if active { button.AddCssClass("accent") } else { button.RemoveCssClass("accent") } }
+
+fn repeatIcon(mode i32) String { if mode == 2 { "media-playlist-repeat-song-symbolic" } else { "media-playlist-repeat-symbolic" } }
+
+fn accentCss(hex String) String {
+    ".music-play-btn { background-color: " + hex + "; }\n" +
+        ".music-play-btn:hover { background-color: alpha(" + hex + ", 0.82); }\n" +
+        ".music-now-playing scale trough highlight { background-color: " + hex + "; }\n" +
+        ".music-ctrl.accent { color: " + hex + "; }\n"
+}
+
+/// The hues of a picture added up as directions, so that grey and dark pixels count little.
+struct hueSum {
+    sines f64
+    cosines f64
+    weight f64
+
+    fn add(&self, red f64, green f64, blue f64) void {
+        const most = reals.Larger(red, reals.Larger(green, blue))
+        const least = reals.Smaller(red, reals.Smaller(green, blue))
+        const spread = most - least
+        const saturation = if most > 0.0 { spread / most } else { 0.0 }
+        if saturation < 0.15 return
+        const turn = 2.0 * num.Pi() * hueOf(red, green, blue, most, spread)
+        const weight = saturation * most
+        self.sines += num.Sin(turn) * weight
+        self.cosines += num.Cos(turn) * weight
+        self.weight += weight
+    }
+}
+
+fn hueOf(red f64, green f64, blue f64, most f64, spread f64) f64 {
+    if most == red {
+        const turn = if green < blue { 6.0 } else { 0.0 }
+        return ((green - blue) / spread + turn) / 6.0
+    }
+    if most == green return ((blue - red) / spread + 2.0) / 6.0
+    ((red - green) / spread + 4.0) / 6.0
+}
+
+/// A vivid colour with the main hue of a cover, or nothing for a grey one.
+fn coverAccent(texture sit.Texture) Option<sinty.Color> {
+    const width = texture.GetWidth()
+    const height = texture.GetHeight()
+    if width <= 0 || height <= 0 return .None
+    const pixels = texture.Download(.B8G8R8A8_PREMULTIPLIED) else { return .None }
+    const across = if width / 32 > 1 { width / 32 } else { 1 }
+    const down = if height / 32 > 1 { height / 32 } else { 1 }
+    var hues = hueSum { sines = 0.0 cosines = 0.0 weight = 0.0 }
+    var y = 0
+    while y < height {
+        var x = 0
+        while x < width {
+            const at = u64.From(y) * u64.From(pixels.Stride) + u64.From(x) * 4
+            if byteShare(pixels, at + 3) >= 0.5 { hues.add(byteShare(pixels, at + 2), byteShare(pixels, at + 1), byteShare(pixels, at)) }
+            x += across
+        }
+        y += down
+    }
+    if hues.weight < 0.01 return .None
+    var hue = num.Atan2(hues.sines / hues.weight, hues.cosines / hues.weight) / (2.0 * num.Pi())
+    if hue < 0.0 { hue += 1.0 }
+    .Some(colorOfHue(hue, 0.72, 0.62))
+}
+
+fn colorOfHue(hue f64, saturation f64, light f64) sinty.Color {
+    const high = if light < 0.5 { light * (1.0 + saturation) } else { light + saturation - light * saturation }
+    const low = 2.0 * light - high
+    sinty.Rgba(channelOf(low, high, hue + 1.0 / 3.0), channelOf(low, high, hue), channelOf(low, high, hue - 1.0 / 3.0), 1.0)
+}
+
+fn channelOf(low f64, high f64, turn f64) f64 {
+    var place = turn
+    if place < 0.0 { place += 1.0 }
+    if place > 1.0 { place -= 1.0 }
+    if place < 1.0 / 6.0 return low + (high - low) * 6.0 * place
+    if place < 0.5 return high
+    if place < 2.0 / 3.0 return low + (high - low) * (2.0 / 3.0 - place) * 6.0
+    low
+}
+
+fn nowLabel(value String, css String, below i32) sit.Label {
+    const label = sit.NewLabel(value)
+    label.SetHalign(.Center)
+    label.SetEllipsize(.End)
+    label.SetMaxWidthChars(32)
+    label.SetMarginBottom(below)
+    label.AddCssClass(css)
+    label
+}
+
+fn timeLabel() sit.Label {
+    const label = sit.NewLabel("0:00")
+    label.SetWidthChars(5)
+    label.AddCssClass("music-time")
+    label
+}
+
+fn controlButton(icon String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.SetTooltipText(tooltip)
+    button.AddCssClass("flat")
+    button.AddCssClass("circular")
+    button.AddCssClass("music-ctrl")
+    button
+}
+
+fn NewNowPlayingPage() NowPlayingPage {
+    const root = sit.NewOverlay()
+    root.SetOverflow(.Hidden)
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    root.AddCssClass("music-now-playing")
+    const backdrop = sinty.NewCustomWidget("music-backdrop")
+    root.SetChild(backdrop.Widget)
+
+    const content = sit.NewBox(.Vertical, 0)
+    content.SetHalign(.Center)
+    content.SetValign(.Center)
+    content.SetHexpand(true)
+    content.SetVexpand(true)
+    content.SetMarginStart(32)
+    content.SetMarginEnd(32)
+    content.SetMarginTop(24)
+    content.SetMarginBottom(24)
+    const coverStack = sit.NewStack()
+    coverStack.SetHalign(.Center)
+    coverStack.SetSizeRequest(160, 160)
+    coverStack.SetMarginBottom(28)
+    coverStack.AddCssClass("music-now-cover")
+    coverStack.SetOverflow(.Hidden)
+    const fallback = sit.NewImageFromIconName("audio-x-generic")
+    fallback.SetPixelSize(96)
+    fallback.SetValign(.Center)
+    fallback.SetHalign(.Center)
+    discard coverStack.AddNamed(fallback, "icon")
+    const cover = sit.NewPicture()
+    cover.SetContentFit(.Cover)
+    cover.SetCanShrink(true)
+    discard coverStack.AddNamed(cover, "art")
+    coverStack.SetVisibleChildName("icon")
+    content.Append(coverStack)
+    const title = nowLabel(tr("No track playing"), "music-now-title", 4)
+    content.Append(title)
+    const artist = nowLabel("", "music-now-artist", 2)
+    content.Append(artist)
+    const album = nowLabel("", "music-now-album", 24)
+    content.Append(album)
+
+    const seekRow = sit.NewBox(.Horizontal, 8)
+    seekRow.SetHexpand(true)
+    seekRow.SetMarginBottom(16)
+    const position = timeLabel()
+    seekRow.Append(position)
+    const seek = sit.NewScaleWithRange(.Horizontal, 0.0, 1.0, 0.001)
+    seek.SetDrawValue(false)
+    seek.SetHexpand(true)
+    seekRow.Append(seek)
+    const duration = timeLabel()
+    seekRow.Append(duration)
+    content.Append(seekRow)
+
+    const controls = sit.NewBox(.Horizontal, 12)
+    controls.SetHalign(.Center)
+    controls.SetMarginBottom(20)
+    const shuffle = controlButton("media-playlist-shuffle-symbolic", tr("Shuffle"))
+    controls.Append(shuffle)
+    const previous = controlButton("media-skip-backward-symbolic", tr("Previous"))
+    controls.Append(previous)
+    const play = sit.NewButtonFromIconName("media-playback-start-symbolic")
+    play.SetTooltipText(tr("Play / Pause"))
+    play.AddCssClass("music-play-btn")
+    controls.Append(play)
+    const next = controlButton("media-skip-forward-symbolic", tr("Next"))
+    controls.Append(next)
+    const repeat = controlButton("media-playlist-repeat-symbolic", tr("Repeat"))
+    controls.Append(repeat)
+    const queue = controlButton("view-list-symbolic", tr("Playlist"))
+    controls.Append(queue)
+    content.Append(controls)
+
+    const volumeRow = sit.NewBox(.Horizontal, 8)
+    volumeRow.SetHalign(.Center)
+    const quiet = sit.NewImageFromIconName("audio-volume-low-symbolic")
+    quiet.SetOpacity(0.7)
+    volumeRow.Append(quiet)
+    const volume = sit.NewScaleWithRange(.Horizontal, 0.0, 1.0, 0.001)
+    volume.SetDrawValue(false)
+    volume.SetSizeRequest(120, -1)
+    volume.SetValue(1.0)
+    volumeRow.Append(volume)
+    const loud = sit.NewImageFromIconName("audio-volume-high-symbolic")
+    loud.SetOpacity(0.7)
+    volumeRow.Append(loud)
+    content.Append(volumeRow)
+    root.AddOverlay(content)
+    root.SetMeasureOverlay(content, true)
+
+    const page = NowPlayingPage {
+        Root = root backdrop = backdrop coverStack = coverStack cover = cover title = title artist = artist album = album seek = seek
+        position = position duration = duration Play = play Shuffle = shuffle Previous = previous Next = next Repeat = repeat Queue = queue
+        volume = volume state = cells.NewCell<nowState>(nowState { background = .None accent = .None seeking = false })
+        SeekRequested = cells.NewSignal<f64>() VolumeChanged = cells.NewSignal<f64>()
+    }
+    const painter = page.Clone()
+    backdrop.OnDraw(fn(snapshot sinty.Snapshot, width f64, height f64) void capture($painter) { painter.draw(snapshot, width, height) })
+    const seeker = page.Clone()
+    discard seek.OnChangeValue(fn(_kind sit.ScrollType, value f64) bool capture($seeker) {
+        seeker.state.Edit(fn(&state nowState) void { state.seeking = true })
+        seeker.SeekRequested.Emit(reals.Clamped(value, 0.0, 1.0))
+        seeker.state.Edit(fn(&state nowState) void { state.seeking = false })
+        false
+    })
+    const mixer = page.VolumeChanged.Clone()
+    discard volume.OnValueChanged(fn() void capture($mixer, volume) { mixer.Emit(volume.GetValue()) })
+    page
+}

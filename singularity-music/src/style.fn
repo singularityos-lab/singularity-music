@@ -1,0 +1,144 @@
+package main
+
+import sit
+
+/// Adds the style of the app to the display.
+fn LoadStyle() void {
+    const display = sit.DisplayGetDefault() else { return }
+    const provider = sit.NewCssProvider()
+    provider.LoadFromString(musicCss())
+    sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityUser() + 1)
+}
+
+fn musicCss() String {
+    "/* now-playing page */\n" +
+        ".music-now-playing.has-art * {\n" +
+        "    color: white;\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-cover {\n" +
+        "    border-radius: 16px;\n" +
+        "    box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);\n" +
+        "    background-color: alpha(@text_color, 0.08);\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-title {\n" +
+        "    font-size: 22px;\n" +
+        "    font-weight: bold;\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-artist {\n" +
+        "    font-size: 14px;\n" +
+        "    opacity: 0.75;\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-album {\n" +
+        "    font-size: 12px;\n" +
+        "    opacity: 0.5;\n" +
+        "}\n" +
+        "\n" +
+        ".music-time {\n" +
+        "    font-size: 12px;\n" +
+        "    opacity: 0.6;\n" +
+        "    font-variant-numeric: tabular-nums;\n" +
+        "}\n" +
+        "\n" +
+        ".music-ctrl {\n" +
+        "    min-width: 40px;\n" +
+        "    min-height: 40px;\n" +
+        "}\n" +
+        "\n" +
+        ".music-play-btn {\n" +
+        "    background-color: @accent_color;\n" +
+        "    color: white;\n" +
+        "    border-radius: 50%;\n" +
+        "    min-width: 56px;\n" +
+        "    min-height: 56px;\n" +
+        "    padding: 0;\n" +
+        "    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);\n" +
+        "}\n" +
+        "\n" +
+        ".music-play-btn:hover {\n" +
+        "    background-color: alpha(@accent_color, 0.85);\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-playing.has-art button.flat:hover,\n" +
+        ".music-now-playing.has-art button.circular:hover,\n" +
+        ".music-now-playing.has-art button.music-ctrl:hover {\n" +
+        "    background-color: rgba(255, 255, 255, 0.15);\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-playing scale trough {\n" +
+        "    min-height: 4px;\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-playing.has-art scale trough {\n" +
+        "    background-color: rgba(255, 255, 255, 0.2);\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-playing scale trough highlight {\n" +
+        "    background-color: @accent_color;\n" +
+        "}\n" +
+        "\n" +
+        ".music-playlist-panel {\n" +
+        "    border-right: 1px solid alpha(@border_color, 0.5);\n" +
+        "}\n" +
+        "\n" +
+        ".sx-control-strip {\n" +
+        "    min-height: 36px;\n" +
+        "}\n" +
+        "\n" +
+        ".sx-control-strip button.flat:checked,\n" +
+        ".sx-control-strip button.flat:checked:hover {\n" +
+        "    background-color: alpha(@accent_color, 0.22);\n" +
+        "    color: @accent_color;\n" +
+        "}\n" +
+        "\n" +
+        ".sx-control-strip .numeric {\n" +
+        "    font-feature-settings: \"tnum\";\n" +
+        "}\n" +
+        "\n" +
+        ".music-transport-info {\n" +
+        "    padding: 2px 8px 2px 2px;\n" +
+        "}\n" +
+        "\n" +
+        ".music-transport-cover,\n" +
+        ".music-cover {\n" +
+        "    border-radius: 6px;\n" +
+        "    background-color: alpha(@text_color, 0.06);\n" +
+        "}\n" +
+        "\n" +
+        ".music-tile .music-cover {\n" +
+        "    border-radius: 10px;\n" +
+        "}\n" +
+        "\n" +
+        ".music-grid > flowboxchild {\n" +
+        "    border-radius: 12px;\n" +
+        "    padding: 0;\n" +
+        "}\n" +
+        "\n" +
+        ".music-grid > flowboxchild:hover {\n" +
+        "    background-color: alpha(@text_color, 0.06);\n" +
+        "}\n" +
+        "\n" +
+        ".music-lyrics {\n" +
+        "    border-left: 1px solid alpha(@border_color, 0.5);\n" +
+        "}\n" +
+        "\n" +
+        ".music-lyric-line {\n" +
+        "    font-weight: bold;\n" +
+        "}\n" +
+        "\n" +
+        ".music-lyric-pending {\n" +
+        "    opacity: 0.45;\n" +
+        "}\n" +
+        "\n" +
+        ".music-lyric-current {\n" +
+        "    color: @accent_color;\n" +
+        "    opacity: 1;\n" +
+        "}\n" +
+        "\n" +
+        ".music-now-playing.has-art ~ revealer .music-lyrics {\n" +
+        "    background-color: alpha(black, 0.25);\n" +
+        "}\n"
+}

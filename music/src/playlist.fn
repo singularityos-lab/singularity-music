@@ -1,0 +1,175 @@
+package music
+
+import sinty.cells as cells
+import sit.gio as gio
+import std.text
+import texts
+
+/// A song put at a place of the queue.
+struct Inserted {
+    Index i32
+    Track TrackInfo
+}
+
+struct queueState {
+    current i32
+    shuffle bool
+    repeatOne bool
+    repeatAll bool
+}
+
+/// The songs that play one after the other. Every handle reaches the same queue.
+struct Playlist {
+    tracks cells.List<TrackInfo>
+    state cells.Cell<queueState>
+    TrackAdded cells.Signal<TrackInfo>
+    TrackInserted cells.Signal<Inserted>
+    TrackRemoved cells.Signal<i32>
+    CurrentChanged cells.Signal<TrackInfo>
+    Cleared cells.Signal0
+
+    fn Clone(self) Playlist {
+        Playlist {
+            tracks = self.tracks.Clone() state = self.state.Clone() TrackAdded = self.TrackAdded.Clone()
+            TrackInserted = self.TrackInserted.Clone() TrackRemoved = self.TrackRemoved.Clone()
+            CurrentChanged = self.CurrentChanged.Clone() Cleared = self.Cleared.Clone()
+        }
+    }
+
+    fn Count(self) i32 { self.tracks.Size() }
+
+    fn CurrentIndex(self) i32 { cells.Read<queueState, i32>(self.state, fn(state queueState) i32 { state.current }) }
+
+    fn flag(self, read fn(queueState) bool) bool { cells.Read<queueState, bool>(self.state, read) }
+
+    fn Shuffle(self) bool { self.flag(fn(state queueState) bool { state.shuffle }) }
+
+    fn SetShuffle(self, on bool) void { self.state.Edit(fn(&state queueState) void capture(on) { state.shuffle = on }) }
+
+    fn RepeatOne(self) bool { self.flag(fn(state queueState) bool { state.repeatOne }) }
+
+    fn SetRepeatOne(self, on bool) void { self.state.Edit(fn(&state queueState) void capture(on) { state.repeatOne = on }) }
+
+    fn RepeatAll(self) bool { self.flag(fn(state queueState) bool { state.repeatAll }) }
+
+    fn SetRepeatAll(self, on bool) void { self.state.Edit(fn(&state queueState) void capture(on) { state.repeatAll = on }) }
+
+    fn CurrentTrack(self) Option<TrackInfo> { self.GetTrack(self.CurrentIndex()) }
+
+    fn GetTrack(self, index i32) Option<TrackInfo> {
+        if index < 0 || index >= self.Count() return .None
+        .Some(self.tracks.At(index))
+    }
+
+    /// Adds the file or the address of a song, named after its file.
+    fn AddUri(self, uri String) void {
+        const track = NewTrackInfo()
+        const name = songName(uri)
+        track.Edit(fn(&facts TrackFacts) void capture(uri, name) {
+            facts.Uri = text.Copy(uri)
+            facts.Title = text.Copy(name)
+        })
+        self.AddTrack(track)
+    }
+
+    fn AddUris(self, uris texts.List) void {
+        var at = 0
+        while at < uris.Len() {
+            self.AddUri(uris.At(at))
+            at += 1
+        }
+    }
+
+    fn AddTrack(self, track TrackInfo) void {
+        self.tracks.Add(track.Clone())
+        self.TrackAdded.Emit(track)
+    }
+
+    /// Puts a song after the one that plays.
+    fn InsertNext(self, track TrackInfo) void {
+        var at = self.CurrentIndex() + 1
+        if at < 0 || at > self.Count() { at = self.Count() }
+        self.tracks.Insert(at, track.Clone())
+        self.TrackInserted.Emit(Inserted { Index = at Track = track.Clone() })
+    }
+
+    fn setCurrent(self, index i32) void { self.state.Edit(fn(&state queueState) void capture(index) { state.current = index }) }
+
+    /// Makes a song the current one.
+    fn PlayIndex(self, index i32) Option<TrackInfo> {
+        const track = self.GetTrack(index) else { return .None }
+        self.setCurrent(index)
+        self.CurrentChanged.Emit(track)
+        .Some(track)
+    }
+
+    fn Next(self) Option<TrackInfo> {
+        const count = self.Count()
+        if count == 0 return .None
+        const current = self.CurrentIndex()
+        if self.RepeatOne() && current >= 0 return self.PlayIndex(current)
+        if self.Shuffle() return self.PlayIndex(gio.RandomIntRange(0, count))
+        if current + 1 < count return self.PlayIndex(current + 1)
+        if !self.RepeatAll() return .None
+        self.PlayIndex(0)
+    }
+
+    fn Prev(self) Option<TrackInfo> {
+        const count = self.Count()
+        if count == 0 return .None
+        const before = self.CurrentIndex() - 1
+        if before >= 0 return self.PlayIndex(before)
+        self.PlayIndex(if self.RepeatAll() { count - 1 } else { 0 })
+    }
+
+    fn Clear(self) void {
+        self.tracks.Clear()
+        self.setCurrent(-1)
+        self.Cleared.Emit()
+    }
+
+    fn RemoveAt(self, index i32) void {
+        if index < 0 || index >= self.Count() return
+        discard self.tracks.RemoveAt(index)
+        if self.CurrentIndex() >= self.Count() { self.setCurrent(self.Count() - 1) }
+        self.TrackRemoved.Emit(index)
+    }
+}
+
+/// The name of the file of an address, without its extension.
+fn songName(uri String) String {
+    const name = baseName(uri)
+    const cut = cells.LastIndexOf(name, ".")
+    if cut < 0 return name
+    cells.Substring(name, 0, cut)
+}
+
+fn baseName(uri String) String {
+    match gio.FilenameFromUri(uri) {
+        Some(found): { return lastPart(found.Filename) }
+        None: {}
+    }
+    const part = lastPart(cells.Split(cells.Split(uri, "?", 2).At(0), "#", 2).At(0))
+    match gio.UriUnescape(part, "", false) {
+        Some(plain): plain
+        None: part
+    }
+}
+
+fn lastPart(path String) String {
+    const cut = cells.LastIndexOf(path, "/")
+    if cut < 0 return text.Copy(path)
+    const name = cells.Substring(path, cut + 1, cells.Length(path) - cut - 1)
+    if name == "" return text.Copy(path)
+    name
+}
+
+/// Makes an empty queue.
+fn NewPlaylist() Playlist {
+    Playlist {
+        tracks = cells.Handles<TrackInfo>()
+        state = cells.NewCell<queueState>(queueState { current = -1 shuffle = false repeatOne = false repeatAll = false })
+        TrackAdded = cells.NewSignal<TrackInfo>() TrackInserted = cells.NewSignal<Inserted>() TrackRemoved = cells.NewSignal<i32>()
+        CurrentChanged = cells.NewSignal<TrackInfo>() Cleared = cells.NewSignal0()
+    }
+}

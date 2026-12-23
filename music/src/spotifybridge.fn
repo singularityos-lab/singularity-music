@@ -1,0 +1,334 @@
+package music
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// The name the Spotify app takes on the bus.
+fn SpotifyBusName() String { "org.mpris.MediaPlayer2.spotify" }
+
+/// The app that plays, as the bridge last heard.
+struct BridgeFacts {
+    Running bool
+    Installed bool
+    Playing bool
+    Title String
+    Artist String
+    Album String
+    ArtUrl String
+    TrackUrl String
+    LengthUs i64
+    PositionUs i64
+    CanControl bool
+    player Option<sinty.BusProxy>
+    root Option<sinty.BusProxy>
+    poll u32
+    polling bool
+}
+
+/// Follows and controls the Spotify app when it runs on this computer.
+struct SpotifyBridge {
+    state cells.Cell<BridgeFacts>
+    Changed cells.Signal0
+    PositionChanged cells.Signal0
+
+    fn Clone(self) SpotifyBridge {
+        SpotifyBridge { state = self.state.Clone() Changed = self.Changed.Clone() PositionChanged = self.PositionChanged.Clone() }
+    }
+
+    fn With(self, visit fn(BridgeFacts) void) void { self.state.With(visit) }
+
+    fn flag(self, read fn(BridgeFacts) bool) bool { cells.Read<BridgeFacts, bool>(self.state, read) }
+
+    fn Running(self) bool { self.flag(fn(facts BridgeFacts) bool { facts.Running }) }
+
+    fn Installed(self) bool { self.flag(fn(facts BridgeFacts) bool { facts.Installed }) }
+
+    fn Playing(self) bool { self.flag(fn(facts BridgeFacts) bool { facts.Playing }) }
+
+    fn CanControl(self) bool { self.flag(fn(facts BridgeFacts) bool { facts.CanControl }) }
+
+    fn word(self, read fn(BridgeFacts) String) String { cells.Read<BridgeFacts, String>(self.state, read) }
+
+    fn Title(self) String { self.word(fn(facts BridgeFacts) String { text.Copy(facts.Title) }) }
+
+    fn Artist(self) String { self.word(fn(facts BridgeFacts) String { text.Copy(facts.Artist) }) }
+
+    fn Album(self) String { self.word(fn(facts BridgeFacts) String { text.Copy(facts.Album) }) }
+
+    fn ArtUrl(self) String { self.word(fn(facts BridgeFacts) String { text.Copy(facts.ArtUrl) }) }
+
+    fn TrackUrl(self) String { self.word(fn(facts BridgeFacts) String { text.Copy(facts.TrackUrl) }) }
+
+    fn LengthUs(self) i64 { cells.Read<BridgeFacts, i64>(self.state, fn(facts BridgeFacts) i64 { facts.LengthUs }) }
+
+    fn PositionUs(self) i64 { cells.Read<BridgeFacts, i64>(self.state, fn(facts BridgeFacts) i64 { facts.PositionUs }) }
+
+    fn player(self) Option<sinty.BusProxy> {
+        cells.Read<BridgeFacts, Option<sinty.BusProxy>>(self.state, fn(facts BridgeFacts) Option<sinty.BusProxy> { keptProxy(facts.player) })
+    }
+
+    fn root(self) Option<sinty.BusProxy> {
+        cells.Read<BridgeFacts, Option<sinty.BusProxy>>(self.state, fn(facts BridgeFacts) Option<sinty.BusProxy> { keptProxy(facts.root) })
+    }
+
+    fn vanish(self) void {
+        const player = self.player()
+        const root = self.root()
+        self.state.Edit(fn(&facts BridgeFacts) void {
+            facts.player = .None
+            facts.root = .None
+            facts.Running = false
+            facts.Playing = false
+            facts.Title = ""
+            facts.Artist = ""
+            facts.Album = ""
+            facts.ArtUrl = ""
+        })
+        cells.Look<sinty.BusProxy>(player, fn(proxy sinty.BusProxy) void { proxy.Dispose() })
+        cells.Look<sinty.BusProxy>(root, fn(proxy sinty.BusProxy) void { proxy.Dispose() })
+        self.Changed.Emit()
+    }
+
+    fn connect(self) void {
+        const bridge = self.Clone()
+        sinty.NewBusProxyForBus(false, sinty.BusProxyFlagsGetInvalidatedProperties(), SpotifyBusName(), "/org/mpris/MediaPlayer2",
+            "org.mpris.MediaPlayer2.Player", fn(result Result<sinty.BusProxy, String>) void capture($bridge) {
+                match result {
+                    Ok(proxy): { bridge.connectRoot(proxy) }
+                    Err(problem): { gio.Warning("singularity-music", "music: spotify bridge: " + problem) }
+                }
+            })
+    }
+
+    fn connectRoot(self, player sinty.BusProxy) void {
+        self.state.Edit(fn(&facts BridgeFacts) void capture(player) { facts.player = .Some(player) })
+        const bridge = self.Clone()
+        sinty.NewBusProxyForBus(false, sinty.BusProxyFlagsNone(), SpotifyBusName(), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2",
+            fn(result Result<sinty.BusProxy, String>) void capture($bridge) {
+                match result {
+                    Ok(proxy): { bridge.follow(proxy) }
+                    Err(problem): { gio.Warning("singularity-music", "music: spotify bridge: " + problem) }
+                }
+            })
+    }
+
+    fn follow(self, root sinty.BusProxy) void {
+        const player = self.player() else { return }
+        self.state.Edit(fn(&facts BridgeFacts) void capture(root) {
+            facts.root = .Some(root)
+            facts.Running = true
+            facts.Installed = true
+        })
+        const reader = self.Clone()
+        discard player.OnPropertiesChanged(fn(_change sinty.BusProxyPropertiesChange) void capture($reader) { reader.read() })
+        const listener = self.Clone()
+        discard player.OnSignal(fn(signal sinty.BusProxySignal) void capture($listener) {
+            if signal.Name != "Seeked" return
+            listener.place(signal.Parameters.At(0).Int64())
+        })
+        self.read()
+        self.refreshPosition()
+    }
+
+    fn place(self, position i64) void {
+        self.state.Edit(fn(&facts BridgeFacts) void capture(position) { facts.PositionUs = position })
+        self.PositionChanged.Emit()
+    }
+
+    fn read(self) void {
+        const player = self.player() else { return }
+        const status = optionalText(player.GetCachedProperty("PlaybackStatus"))
+        const control = trueUnlessTold(player.GetCachedProperty("CanControl"))
+        self.state.Edit(fn(&facts BridgeFacts) void capture(status, control) {
+            facts.Playing = status == "Playing"
+            facts.CanControl = control
+        })
+        cells.Look<sinty.Variant>(player.GetCachedProperty("Metadata"), fn(meta sinty.Variant) void capture(self) {
+            if !meta.Is("a{sv}") return
+            self.state.Edit(fn(&facts BridgeFacts) void capture(meta) {
+                facts.Title = optionalText(meta.Lookup("xesam:title"))
+                facts.Artist = optionalText(meta.Lookup("xesam:artist"))
+                facts.Album = optionalText(meta.Lookup("xesam:album"))
+                facts.ArtUrl = optionalText(meta.Lookup("mpris:artUrl"))
+                facts.TrackUrl = optionalText(meta.Lookup("xesam:url"))
+                facts.LengthUs = optionalWhole(meta.Lookup("mpris:length"))
+            })
+        })
+        self.Changed.Emit()
+    }
+
+    /// Asks the place in the song every second while on.
+    fn SetPolling(self, on bool) void {
+        const running = cells.Read<BridgeFacts, u32>(self.state, fn(facts BridgeFacts) u32 { facts.poll })
+        if on == (running != 0) return
+        if !on {
+            discard sit.RemoveSource(running)
+            self.state.Edit(fn(&facts BridgeFacts) void { facts.poll = 0 })
+            return
+        }
+        const bridge = self.Clone()
+        const poll = sit.AddTimeout(sit.PriorityDefault(), 1000, fn() bool capture($bridge) {
+            bridge.refreshPosition()
+            true
+        })
+        self.state.Edit(fn(&facts BridgeFacts) void capture(poll) { facts.poll = poll })
+    }
+
+    fn refreshPosition(self) void {
+        const start = cells.Change<BridgeFacts, bool>(self.state, fn(&facts BridgeFacts) bool {
+            if facts.player.IsNone() || facts.polling return false
+            facts.polling = true
+            true
+        })
+        if !start return
+        const bus = sinty.SessionBus() else {
+            self.state.Edit(fn(&facts BridgeFacts) void { facts.polling = false })
+            return
+        }
+        const bridge = self.Clone()
+        bus.Call(SpotifyBusName(), "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+            sinty.VariantTuple2(sinty.VariantText("org.mpris.MediaPlayer2.Player"), sinty.VariantText("Position")), 2000,
+            fn(reply Option<sinty.Variant>, _problem String) void capture($bridge) {
+                bridge.state.Edit(fn(&facts BridgeFacts) void { facts.polling = false })
+                cells.Look<sinty.Variant>(reply, fn(values sinty.Variant) void capture(bridge) {
+                    const value = values.At(0).Unboxed()
+                    bridge.place(if value.Is("x") { value.Int64() } else { 0 })
+                })
+            })
+    }
+
+    fn call(self, method String, parameters sinty.Variant) void {
+        const player = self.player() else { return }
+        const bridge = self.Clone()
+        const asked = text.Copy(method)
+        player.Call(method, parameters, 0, 3000, fn(reply Option<sinty.Variant>, problem String) void capture($bridge, $asked) {
+            if reply.IsNone() { gio.Warning("singularity-music", "music: spotify " + asked + ": " + problem) }
+            bridge.refreshPosition()
+        })
+    }
+
+    fn PlayPause(self) void { self.call("PlayPause", sinty.VariantTuple0()) }
+
+    fn Next(self) void { self.call("Next", sinty.VariantTuple0()) }
+
+    fn Previous(self) void { self.call("Previous", sinty.VariantTuple0()) }
+
+    fn SeekTo(self, position i64) void {
+        var track = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
+        match self.player() {
+            Some(player): {
+                cells.Look<sinty.Variant>(player.GetCachedProperty("Metadata"), fn(meta sinty.Variant) void capture(&track) {
+                    cells.Look<sinty.Variant>(meta.Lookup("mpris:trackid"), fn(id sinty.Variant) void capture(&track) { track = id.Text() })
+                })
+            }
+            None: {}
+        }
+        if !isObjectPath(track) return
+        self.call("SetPosition", sinty.VariantTuple2(sinty.VariantObjectPath(track), sinty.VariantInt64(position)))
+    }
+
+    /// Shows the app, starting it when it does not run.
+    fn RaiseOrLaunch(self) void {
+        const root = self.root() else {
+            launchSpotify()
+            return
+        }
+        root.Call("Raise", sinty.VariantTuple0(), 0, 3000, fn(reply Option<sinty.Variant>, _problem String) void {
+            if reply.IsNone() { launchSpotify() }
+        })
+    }
+}
+
+fn keptProxy(proxy Option<sinty.BusProxy>) Option<sinty.BusProxy> {
+    match proxy {
+        Some(found): .Some(found)
+        None: .None
+    }
+}
+
+fn isObjectPath(value String) bool {
+    if value == "/" return true
+    if !text.StartsWith(value, "/") return false
+    const parts = texts.Split(value, 47)
+    var at = 1
+    while at < parts.Len() {
+        const part = parts.At(at)
+        if part == "" return false
+        var place = 0
+        while place < cells.Length(part) {
+            const letter = cells.ByteAt(part, place)
+            const plain = (letter >= 48 && letter <= 57) || (letter >= 65 && letter <= 90) || (letter >= 97 && letter <= 122) || letter == 95
+            if !plain return false
+            place += 1
+        }
+        at += 1
+    }
+    true
+}
+
+fn optionalText(value Option<sinty.Variant>) String {
+    var found = ""
+    cells.Look<sinty.Variant>(value, fn(held sinty.Variant) void capture(&found) {
+        if held.Is("s") || held.Is("o") { found = held.Text() }
+        if held.Is("as") { found = texts.Join(held.Strings(), ", ") }
+    })
+    found
+}
+
+fn optionalWhole(value Option<sinty.Variant>) i64 {
+    var found i64 = 0
+    cells.Look<sinty.Variant>(value, fn(held sinty.Variant) void capture(&found) {
+        if held.Is("x") { found = held.Int64() }
+        if held.Is("t") {
+            const whole = i64.From(held.Uint64()) else { 0 }
+            found = whole
+        }
+    })
+    found
+}
+
+fn trueUnlessTold(value Option<sinty.Variant>) bool {
+    var told = true
+    cells.Look<sinty.Variant>(value, fn(held sinty.Variant) void capture(&told) { told = held.Bool() })
+    told
+}
+
+/// The installed Spotify app, in any of its packages.
+fn SpotifyApp() Option<gio.AppInfo> {
+    for id in ["spotify", "com.spotify.Client", "spotify_spotify", "spotify-client"] {
+        const info = sinty.AppLookupFind(id)
+        if info.IsSome() return info
+    }
+    .None
+}
+
+fn launchSpotify() void {
+    const info = SpotifyApp() else { return }
+    info.Launch(col.NewVec<String>()) else problem {
+        gio.Warning("singularity-music", "music: " + problem.Message)
+        return
+    }
+}
+
+/// Starts to follow the app.
+fn NewSpotifyBridge() SpotifyBridge {
+    const bridge = SpotifyBridge {
+        state = cells.NewCell<BridgeFacts>(BridgeFacts {
+            Running = false Installed = SpotifyApp().IsSome() Playing = false Title = "" Artist = "" Album = "" ArtUrl = "" TrackUrl = ""
+            LengthUs = 0 PositionUs = 0 CanControl = false player = .None root = .None poll = 0
+            polling = false
+        })
+        Changed = cells.NewSignal0() PositionChanged = cells.NewSignal0()
+    }
+    const bus = sinty.SessionBus() else { return bridge }
+    const found = bridge.Clone()
+    const lost = bridge.Clone()
+    discard bus.WatchNameWith(SpotifyBusName(), fn(_name String, _owner String) void capture($found) { found.connect() },
+        fn(_name String) void capture($lost) { lost.vanish() })
+    bridge
+}

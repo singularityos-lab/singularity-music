@@ -1,0 +1,240 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.mediasources as mediasources
+import sit.gio as gio
+import std.text
+import texts
+
+/// What follows the sources of the library: the plugins, the accounts and Spotify.
+methods MusicWindow {
+    fn connectSources(self) void {
+        const messages = self.Clone()
+        self.sourceHost.OnMessage(fn(_source String, message String) void capture($messages) { messages.toast(message) })
+        const changed = self.Clone()
+        discard self.localSource.OnChanged(fn() void capture($changed) {
+            changed.browse.RefreshIfShowing(music.LocalId())
+            changed.listenNow.Reload()
+            changed.updateWelcome()
+        })
+        const added = self.Clone()
+        self.sources.OnSourceAdded(fn(source mediasources.MediaSource) void capture($added) { added.sourceAdded(source) })
+        const removed = self.Clone()
+        self.sources.OnSourceRemoved(fn(source mediasources.MediaSource) void capture($removed) { removed.sourceRemoved(source) })
+        self.sources.AddBuiltin(self.localSource)
+        self.plugins.Load()
+        self.sourceHost.LoadAccounts()
+        self.updateSpotifyRow()
+        const row = self.Clone()
+        discard self.bridge.Changed.Connect(fn() void capture($row) { row.updateSpotifyRow() })
+    }
+
+    fn receiver(self) Option<mediasources.LocalReceiver> {
+        cells.Read<windowState, Option<mediasources.LocalReceiver>>(self.state, fn(state windowState) Option<mediasources.LocalReceiver> {
+            match state.receiver {
+                Some(found): .Some(found.Clone())
+                None: .None
+            }
+        })
+    }
+
+    fn pipe(self) Option<music.PipeAudioPlayer> {
+        cells.Read<windowState, Option<music.PipeAudioPlayer>>(self.state, fn(state windowState) Option<music.PipeAudioPlayer> {
+            match state.pipe {
+                Some(found): .Some(found.Clone())
+                None: .None
+            }
+        })
+    }
+
+    /// Plays the sound of the receiver of this computer while it runs.
+    fn syncReceiver(self) void {
+        const running = cells.Peek<mediasources.LocalReceiver, bool>(self.receiver(), false, fn(receiver mediasources.LocalReceiver) bool {
+            receiver.State().Running
+        })
+        const before = self.pipe()
+        if !running {
+            cells.Look<music.PipeAudioPlayer>(before, fn(pipe music.PipeAudioPlayer) void { pipe.Stop() })
+            return
+        }
+        match before {
+            Some(pipe): {
+                pipe.Start()
+                return
+            }
+            None: {}
+        }
+        const receiver = self.receiver() else { return }
+        const facts = receiver.State()
+        const pipe = music.NewPipeAudioPlayer(facts.PcmPath, facts.SampleRate, facts.Channels)
+        pipe.SetVolume(self.Volume())
+        self.state.Edit(fn(&state windowState) void capture(pipe) { state.pipe = .Some(pipe.Clone()) })
+        pipe.Start()
+    }
+
+    fn followReceiver(self, receiver mediasources.LocalReceiver) void {
+        self.state.Edit(fn(&state windowState) void capture(receiver) { state.receiver = .Some(receiver.Clone()) })
+        const synced = self.Clone()
+        discard receiver.OnChanged(fn() void capture($synced) { synced.syncReceiver() })
+        const asked = self.Clone()
+        discard receiver.OnSignInNeeded(fn(url String) void capture($asked) {
+            asked.state.Edit(fn(&state windowState) void capture(url) { state.signInUrl = text.Copy(url) })
+            if asked.main.GetVisibleChildName() == "spotify" { asked.signInSpotify() }
+        })
+        cells.Look<SpotifyPage>(self.spotifyPage(), fn(page SpotifyPage) void capture(receiver) { page.SetReceiver(.Some(receiver.Clone())) })
+        self.syncReceiver()
+    }
+
+    fn sourceAdded(self, source mediasources.MediaSource) void {
+        if source.Id() == music.LocalId() return
+        match source.Receiver() {
+            Some(receiver): {
+                self.followReceiver(receiver)
+                return
+            }
+            None: {}
+        }
+        const window = self.Clone()
+        if source.Has(mediasources.FeatureIsolated()) {
+            discard source.OnChanged(fn() void capture($window) {
+                window.updateSpotifyRow()
+                window.syncSpotifyPage()
+            })
+            self.updateSpotifyRow()
+            self.syncSpotifyPage()
+            return
+        }
+        self.syncSourceRow(source)
+        const followed = source.Clone()
+        discard source.OnChanged(fn() void capture($window, $followed) {
+            window.syncSourceRow(followed)
+            window.browse.RefreshIfShowing(followed.Id())
+        })
+        self.updateWelcome()
+    }
+
+    fn syncSourceRow(self, source mediasources.MediaSource) void {
+        if !source.Has(mediasources.FeatureBrowse()) && !source.Has(mediasources.FeatureSearch()) return
+        if source.IsAvailable() { self.bin.AddSource(source) } else { self.bin.RemoveSource(source.Id()) }
+    }
+
+    fn syncSpotifyPage(self) void {
+        cells.Look<SpotifyPage>(self.spotifyPage(), fn(page SpotifyPage) void capture(self) { page.SetWebSource(self.webSpotify()) })
+    }
+
+    fn dropReceiver(self) void {
+        self.state.Edit(fn(&state windowState) void { state.receiver = .None })
+        const pipe = cells.Change<windowState, Option<music.PipeAudioPlayer>>(self.state, fn(&state windowState) Option<music.PipeAudioPlayer> {
+            replace state.pipe with .None
+        })
+        cells.Look<music.PipeAudioPlayer>(pipe, fn(player music.PipeAudioPlayer) void { player.Stop() })
+        cells.Look<SpotifyPage>(self.spotifyPage(), fn(page SpotifyPage) void { page.SetReceiver(.None) })
+    }
+
+    fn sourceRemoved(self, source mediasources.MediaSource) void {
+        if source.Receiver().IsSome() {
+            self.dropReceiver()
+            return
+        }
+        const id = source.Id()
+        self.bin.RemoveSource(id)
+        if source.Has(mediasources.FeatureIsolated()) {
+            cells.Look<SpotifyPage>(self.spotifyPage(), fn(page SpotifyPage) void { page.SetWebSource(.None) })
+            self.updateSpotifyRow()
+        }
+        if self.browseSource() != id return
+        self.setBrowseSource(music.LocalId())
+        self.bin.Choose(music.LocalId(), "songs")
+        self.browse.OpenRoot(self.localSource, "songs", tr("Songs"))
+        self.main.SetVisibleChildName("browse")
+    }
+
+    /// The source of Spotify that can be browsed, when it is ready.
+    fn webSpotify(self) Option<mediasources.MediaSource> {
+        var found Option<mediasources.MediaSource> = .None
+        self.sources.Sources().Each(fn(_at i32, source mediasources.MediaSource) void capture(&found) {
+            if found.IsSome() || !source.Has(mediasources.FeatureIsolated()) || source.Receiver().IsSome() || !source.CanBrowse() return
+            if source.IsAvailable() { found = .Some(source.Clone()) }
+        })
+        found
+    }
+
+    fn updateSpotifyRow(self) void {
+        if self.setting("show-spotify", true) {
+            self.bin.AddServiceRow(SpotifySection(), "audio-x-generic-symbolic", "Spotify")
+        } else {
+            self.bin.RemoveSource(SpotifySection())
+        }
+    }
+
+    fn ensureSpotifyPage(self) void {
+        if self.spotifyPage().IsSome() return
+        const page = NewSpotifyPage(self.bridge, self.sourceHost)
+        const linked = self.Clone()
+        discard page.OpenUri.Connect(fn(uri String) void capture($linked) { linked.openUri(uri) })
+        const player = self.Clone()
+        discard page.PlayRemote.Connect(fn(request RemoteRequest) void capture($player) { player.playIsolated(request) })
+        page.SetWebSource(self.webSpotify())
+        page.SetReceiver(self.receiver())
+        discard self.main.AddNamed(page.Root, "spotify")
+        self.state.Edit(fn(&state windowState) void capture(page) { state.spotifyPage = .Some(page.Clone()) })
+    }
+
+    /// Signs the receiver of this computer in, in a window of ours when there is one.
+    fn signInSpotify(self) void {
+        const url = cells.Change<windowState, String>(self.state, fn(&state windowState) String {
+            if state.signingIn return ""
+            const wanted = text.Copy(state.signInUrl)
+            state.signInUrl = ""
+            wanted
+        })
+        if url == "" return
+        const helper = signInHelper()
+        if helper == "" {
+            self.toast(tr("Sign in to Spotify in your browser to play it in Music"))
+            self.sourceHost.OpenExternal(url)
+            return
+        }
+        var command = sinty.NewQueue<String>()
+        for word in [helper, "--url", url, "--provider-name", "Spotify", "--provider-icon", "singularity-account-music-service"] {
+            command.Push(text.Copy(word))
+        }
+        self.state.Edit(fn(&state windowState) void { state.signingIn = true })
+        const window = self.Clone()
+        const started = sinty.SpawnWatched($command, fn(status i32) void capture($window) {
+            window.state.Edit(fn(&state windowState) void { state.signingIn = false })
+            if status == 3 { window.toast(tr("Finish signing in to Spotify in your browser")) }
+        })
+        if started return
+        self.state.Edit(fn(&state windowState) void { state.signingIn = false })
+        self.toast(tr("Sign in to Spotify in your browser to play it in Music"))
+        self.sourceHost.OpenExternal(url)
+    }
+}
+
+/// The program that opens a sign-in window, or nothing when it is not installed.
+fn signInHelper() String {
+    match gio.GetenvValue("SINGULARITY_ACCOUNTS_SIGNIN") {
+        Some(chosen): { if gio.FileTest(chosen, gio.FileTestIsExecutable()) return chosen }
+        None: {}
+    }
+    var candidates = texts.NewList()
+    match gio.FileReadLink("/proc/self/exe") {
+        Ok(program): {
+            const prefix = gio.PathGetDirname(gio.PathGetDirname(program))
+            candidates.Append(gio.BuildFilename(gio.BuildFilename(prefix, "libexec"), "singularity-accounts-signin"))
+        }
+        Err(_): {}
+    }
+    candidates.Append("/usr/libexec/singularity-accounts-signin")
+    candidates.Append("/usr/local/libexec/singularity-accounts-signin")
+    var at = 0
+    while at < candidates.Len() {
+        const candidate = candidates.At(at)
+        if gio.FileTest(candidate, gio.FileTestIsExecutable()) return text.Copy(candidate)
+        at += 1
+    }
+    ""
+}

@@ -1,0 +1,144 @@
+package music
+
+import sinty
+import sinty.cells as cells
+import sit
+import std.shared as shared
+import std.text
+
+/// Where the playback is, in nanoseconds.
+struct PlayerPlace {
+    Position i64
+    Duration i64
+}
+
+/// What a player learns about the song while it plays.
+struct TrackTags {
+    Title Option<String>
+    Artist Option<String>
+    Album Option<String>
+    Duration i64
+    Cover Option<sit.Texture>
+}
+
+/// What a player is told to do. Seek takes nanoseconds.
+enum PlayerCommand {
+    Load(String)
+    Play
+    Pause
+    Stop
+    Seek(i64)
+    SetVolume(f64)
+    SetMuted(bool)
+}
+
+struct backendState {
+    playing bool
+    perform Option<sinty.Callback<PlayerCommand>>
+    place Option<shared.Shared<fn() PlayerPlace>>
+}
+
+/// Something that plays songs: this computer or a device elsewhere. Every handle reaches the same player.
+struct PlayerBackend implements cells.Handle<PlayerBackend> {
+    state cells.Cell<backendState>
+    PositionUpdated cells.Signal<PlayerPlace>
+    TrackEnded cells.Signal0
+    Failed cells.Signal<String>
+    MetadataReady cells.Signal<TrackTags>
+    PlayingChanged cells.Signal<bool>
+
+    fn Clone(self) PlayerBackend {
+        PlayerBackend {
+            state = self.state.Clone() PositionUpdated = self.PositionUpdated.Clone() TrackEnded = self.TrackEnded.Clone()
+            Failed = self.Failed.Clone() MetadataReady = self.MetadataReady.Clone() PlayingChanged = self.PlayingChanged.Clone()
+        }
+    }
+
+    fn Same(self, other PlayerBackend) bool { self.state.Same(other.state) }
+
+    fn IsPlaying(self) bool { cells.Read<backendState, bool>(self.state, fn(state backendState) bool { state.playing }) }
+
+    fn setPlaying(self, playing bool) void {
+        const changed = cells.Change<backendState, bool>(self.state, fn(&state backendState) bool capture(playing) {
+            if state.playing == playing return false
+            state.playing = playing
+            true
+        })
+        if changed { self.PlayingChanged.Emit(playing) }
+    }
+
+    /// Tells the player what to do and where it reads its place from.
+    fn attach(self, $perform fn(PlayerCommand) void, $place fn() PlayerPlace) void {
+        var act Option<sinty.Callback<PlayerCommand>> = .Some(sinty.NewCallback<PlayerCommand>($perform))
+        var read Option<shared.Shared<fn() PlayerPlace>> = .Some(shared.New<fn() PlayerPlace>($place))
+        self.state.Edit(fn(&state backendState) void capture(&act, &read) {
+            state.perform = replace act with .None
+            state.place = replace read with .None
+        })
+    }
+
+    fn run(self, command PlayerCommand) void {
+        const act = cells.Read<backendState, Option<sinty.Callback<PlayerCommand>>>(self.state, fn(state backendState) Option<sinty.Callback<PlayerCommand>> {
+            keptCommand(state.perform)
+        }) else { return }
+        act.Call(command)
+    }
+
+    fn place(self) PlayerPlace {
+        const read = cells.Read<backendState, Option<shared.Shared<fn() PlayerPlace>>>(self.state,
+            fn(state backendState) Option<shared.Shared<fn() PlayerPlace>> { keptPlace(state.place) }) else {
+            return PlayerPlace { Position = 0 Duration = 0 }
+        }
+        var found = PlayerPlace { Position = 0 Duration = 0 }
+        read.With(fn(ask fn() PlayerPlace) void capture(&found) { found = ask() })
+        found
+    }
+
+    fn LoadUri(self, uri String) void { self.run(.Load(text.Copy(uri))) }
+
+    fn Play(self) void { self.run(.Play) }
+
+    fn Pause(self) void { self.run(.Pause) }
+
+    fn Stop(self) void { self.run(.Stop) }
+
+    fn Seek(self, position i64) void { self.run(.Seek(position)) }
+
+    fn SetVolume(self, volume f64) void { self.run(.SetVolume(volume)) }
+
+    fn SetMuted(self, muted bool) void { self.run(.SetMuted(muted)) }
+
+    fn Position(self) i64 { self.place().Position }
+
+    fn Duration(self) i64 { self.place().Duration }
+
+    fn TogglePlayPause(self) void {
+        if self.IsPlaying() {
+            self.Pause()
+            return
+        }
+        self.Play()
+    }
+}
+
+fn keptCommand(kept Option<sinty.Callback<PlayerCommand>>) Option<sinty.Callback<PlayerCommand>> {
+    match kept {
+        Some(call): .Some(call.Clone())
+        None: .None
+    }
+}
+
+fn keptPlace(kept Option<shared.Shared<fn() PlayerPlace>>) Option<shared.Shared<fn() PlayerPlace>> {
+    match kept {
+        Some(call): .Some(call.Clone())
+        None: .None
+    }
+}
+
+fn newPlayerBackend() PlayerBackend {
+    PlayerBackend {
+        state = cells.NewCell<backendState>(backendState { playing = false perform = .None place = .None })
+        PositionUpdated = cells.NewSignal<PlayerPlace>() TrackEnded = cells.NewSignal0() Failed = cells.NewSignal<String>()
+        MetadataReady = cells.NewSignal<TrackTags>() PlayingChanged = cells.NewSignal<bool>()
+    }
+}

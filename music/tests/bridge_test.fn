@@ -1,0 +1,120 @@
+package music
+
+import sinty
+
+struct fakeSpotify {
+    toggles i32
+    nexts i32
+    place i64
+    raised i32
+}
+
+@threadlocal
+var spotify fakeSpotify = fakeSpotify { toggles = 0 nexts = 0 place = -1 raised = 0 }
+
+
+fn playerXml() String {
+    "<node><interface name='org.mpris.MediaPlayer2.Player'>" +
+        "<method name='PlayPause'/><method name='Next'/><method name='Previous'/>" +
+        "<method name='SetPosition'><arg type='o' direction='in'/><arg type='x' direction='in'/></method>" +
+        "<property name='PlaybackStatus' type='s' access='read'/><property name='CanControl' type='b' access='read'/>" +
+        "<property name='Metadata' type='a{sv}' access='read'/><property name='Position' type='x' access='read'/>" +
+        "</interface></node>"
+}
+
+fn rootXml() String {
+    "<node><interface name='org.mpris.MediaPlayer2'><method name='Raise'/><property name='Identity' type='s' access='read'/></interface></node>"
+}
+
+fn propertiesXml() String {
+    "<node><interface name='org.freedesktop.DBus.Properties'>" +
+        "<method name='Get'><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='v' direction='out'/></method>" +
+        "<method name='GetAll'><arg type='s' direction='in'/><arg type='a{sv}' direction='out'/></method>" +
+        "</interface></node>"
+}
+
+fn songFacts() sinty.Variant {
+    var facts = sinty.NewVariantBuilder("a{sv}")
+    facts.AddEntry("mpris:trackid", sinty.VariantObjectPath("/com/spotify/track/abc"))
+    facts.AddEntry("xesam:title", sinty.VariantText("Paper Moon"))
+    var artists = sinty.NewVariantBuilder("as")
+    artists.Add(sinty.VariantText("The Testers"))
+    facts.AddEntry("xesam:artist", artists.End())
+    facts.AddEntry("xesam:album", sinty.VariantText("Bridges"))
+    facts.AddEntry("mpris:length", sinty.VariantUint64(180000000))
+    facts.AddEntry("mpris:artUrl", sinty.VariantText("https://i.scdn.co/image/abc"))
+    facts.End()
+}
+
+fn playerFacts() sinty.Variant {
+    var facts = sinty.NewVariantBuilder("a{sv}")
+    facts.AddEntry("PlaybackStatus", sinty.VariantText("Paused"))
+    facts.AddEntry("CanControl", sinty.VariantBool(true))
+    facts.AddEntry("Metadata", songFacts())
+    facts.AddEntry("Position", sinty.VariantInt64(42000000))
+    facts.End()
+}
+
+fn answerProperties(call sinty.Invocation, parameters sinty.Variant) void {
+    if call.Method == "GetAll" {
+        call.Return(sinty.VariantTuple1(playerFacts()))
+        return
+    }
+    const value = playerFacts().Lookup(parameters.At(1).Text()) else {
+        call.Fail("org.freedesktop.DBus.Error.UnknownProperty", "No such property")
+        return
+    }
+    call.Return(sinty.VariantTuple1(sinty.VariantBoxed(value)))
+}
+
+fn answerPlayer(call sinty.Invocation, parameters sinty.Variant) void {
+    if call.Method == "PlayPause" { spotify.Edit(fn(&state fakeSpotify) void { state.toggles += 1 }) }
+    if call.Method == "Next" { spotify.Edit(fn(&state fakeSpotify) void { state.nexts += 1 }) }
+    if call.Method == "SetPosition" {
+        const place = parameters.At(1).Int64()
+        spotify.Edit(fn(&state fakeSpotify) void capture(place) { state.place = place })
+    }
+    call.ReturnEmpty()
+}
+
+test "the bridge follows and controls the Spotify app" {
+    const bus = sinty.SessionBus() else {
+        print("no session bus")
+        expect(false)
+        return
+    }
+    const path = "/org/mpris/MediaPlayer2"
+    const properties = bus.Export(path, propertiesXml(), "org.freedesktop.DBus.Properties", answerProperties)
+    const player = bus.Export(path, playerXml(), "org.mpris.MediaPlayer2.Player", answerPlayer)
+    const root = bus.Export(path, rootXml(), "org.mpris.MediaPlayer2", fn(call sinty.Invocation, _parameters sinty.Variant) void {
+        spotify.Edit(fn(&state fakeSpotify) void { state.raised += 1 })
+        call.ReturnEmpty()
+    })
+    const bridge = NewSpotifyBridge()
+    expect(!bridge.Running())
+    const owner = bus.OwnName(SpotifyBusName())
+    expect(waitUntil(3000, fn() bool capture(bridge) { bridge.Running() && bridge.Title() == "Paper Moon" }))
+    expect(bridge.Artist() == "The Testers" && bridge.Album() == "Bridges" && bridge.LengthUs() == 180000000 && !bridge.Playing())
+    expect(bridge.ArtUrl() == "https://i.scdn.co/image/abc")
+    bridge.PlayPause()
+    expect(waitUntil(3000, fn() bool { spotify.With(fn(state fakeSpotify) bool { state.toggles == 1 }) }))
+    var changed = sinty.NewVariantBuilder("a{sv}")
+    changed.AddEntry("PlaybackStatus", sinty.VariantText("Playing"))
+    var gone = sinty.NewVariantBuilder("as")
+    bus.Emit(path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+        sinty.VariantTuple3(sinty.VariantText("org.mpris.MediaPlayer2.Player"), changed.End(), gone.End()))
+    expect(waitUntil(3000, fn() bool capture(bridge) { bridge.Playing() }))
+    bridge.Next()
+    expect(waitUntil(3000, fn() bool { spotify.With(fn(state fakeSpotify) bool { state.nexts == 1 }) }))
+    bridge.SeekTo(60000000)
+    expect(waitUntil(3000, fn() bool { spotify.With(fn(state fakeSpotify) bool { state.place == 60000000 }) }))
+    expect(waitUntil(3000, fn() bool capture(bridge) { bridge.PositionUs() == 42000000 }))
+    bridge.RaiseOrLaunch()
+    expect(waitUntil(3000, fn() bool { spotify.With(fn(state fakeSpotify) bool { state.raised == 1 }) }))
+    sinty.UnownBusName(owner)
+    expect(waitUntil(3000, fn() bool capture(bridge) { !bridge.Running() }))
+    expect(bridge.Title() == "")
+    discard properties
+    discard player
+    discard root
+}

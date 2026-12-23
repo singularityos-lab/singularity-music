@@ -1,0 +1,145 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.media as media
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// What the media controls of the desktop show about the player.
+struct mprisState {
+    remote Option<media.MprisService>
+    status String
+    position i64
+    track Option<music.TrackInfo>
+    artUrl String
+}
+
+/// The player as the media controls of the desktop see it.
+struct MprisExporter {
+    state cells.Cell<mprisState>
+
+    fn Clone(self) MprisExporter { MprisExporter { state = self.state.Clone() } }
+
+    /// Publishes the player; what the controls ask for goes to the handler.
+    fn Start(self, $command fn(media.MprisCommand) void) void {
+        const identity = media.MprisIdentity {
+            Identity = "Singularity Music"
+            DesktopEntry = "dev.sinty.music"
+            CanRaise = false
+            UriSchemes = texts.Split("file", 44)
+            MimeTypes = texts.Split("audio/mpeg,audio/ogg,audio/flac,audio/x-wav,audio/mp4", 44)
+            Modes = true
+        }
+        const reader = self.Clone()
+        const started = media.NewMprisService("singularity-music", $identity,
+            fn(name String) Option<sinty.Variant> capture($reader) { reader.value(name) },
+            fn(name String, value sinty.Variant) void {
+                discard name
+                discard value
+            },
+            $command,
+            fn(root media.MprisCommand) void {
+                match root {
+                    Quit: { sinty.QuitApplication() }
+                    _: {}
+                }
+            })
+        const found = started else problem {
+            gio.Warning("singularity-music", "MPRIS: could not own bus name: " + problem)
+            return
+        }
+        var held Option<media.MprisService> = .Some($found)
+        self.state.Edit(fn(&state mprisState) void capture(&held) { state.remote = replace held with .None })
+    }
+
+    fn Stop(self) void { self.state.Edit(fn(&state mprisState) void { state.remote = .None }) }
+
+    fn value(self, name String) Option<sinty.Variant> {
+        if name == "PlaybackStatus" return .Some(sinty.VariantText(self.status()))
+        if name == "LoopStatus" return .Some(sinty.VariantText("None"))
+        if name == "Rate" || name == "MinimumRate" || name == "MaximumRate" || name == "Volume" return .Some(sinty.VariantDouble(1.0))
+        if name == "Shuffle" return .Some(sinty.VariantBool(false))
+        if name == "Position" {
+            return .Some(sinty.VariantInt64(cells.Read<mprisState, i64>(self.state, fn(state mprisState) i64 { state.position })))
+        }
+        if name == "Metadata" return .Some(self.metadata())
+        if text.StartsWith(name, "Can") return .Some(sinty.VariantBool(true))
+        .None
+    }
+
+    fn status(self) String { cells.Read<mprisState, String>(self.state, fn(state mprisState) String { text.Copy(state.status) }) }
+
+    fn metadata(self) sinty.Variant {
+        const track = cells.Read<mprisState, Option<music.TrackInfo>>(self.state, fn(state mprisState) Option<music.TrackInfo> {
+            keptTrack(state.track)
+        })
+        const art = cells.Read<mprisState, String>(self.state, fn(state mprisState) String { text.Copy(state.artUrl) })
+        var fields = sinty.NewVariantBuilder("a{sv}")
+        const found = track else {
+            fields.AddEntry("mpris:trackid", sinty.VariantObjectPath(media.MprisNoTrack()))
+            return fields.End()
+        }
+        const number = texts.FormatUnsigned(u64.From(gio.StrHash(found.Uri())), 10)
+        fields.AddEntry("mpris:trackid", sinty.VariantObjectPath("/org/mpris/MediaPlayer2/Track/" + number))
+        fields.AddEntry("xesam:title", sinty.VariantText(found.Title()))
+        var artists = texts.NewList()
+        artists.Append(found.Artist())
+        fields.AddEntry("xesam:artist", sinty.VariantStrings(artists))
+        const album = found.Album()
+        if album != "" && album != "Unknown Album" { fields.AddEntry("xesam:album", sinty.VariantText(album)) }
+        if found.Duration() > 0 { fields.AddEntry("mpris:length", sinty.VariantInt64(found.Duration() / 1000)) }
+        if art != "" { fields.AddEntry("mpris:artUrl", sinty.VariantText(art)) }
+        fields.End()
+    }
+
+    fn announce(self, name String) void {
+        if cells.Read<mprisState, bool>(self.state, fn(state mprisState) bool { state.remote.IsNone() }) return
+        const reader = self.Clone()
+        media.EmitMprisProperties(texts.Split(name, 44), fn(asked String) Option<sinty.Variant> capture($reader) { reader.value(asked) })
+    }
+
+    fn UpdateTrack(self, track Option<music.TrackInfo>) void {
+        const art = coverFile(track)
+        self.state.Edit(fn(&state mprisState) void capture(track, art) {
+            state.track = keptTrack(track)
+            state.artUrl = text.Copy(art)
+        })
+        self.announce("Metadata")
+    }
+
+    fn setStatus(self, status String) void {
+        self.state.Edit(fn(&state mprisState) void capture(status) { state.status = text.Copy(status) })
+        self.announce("PlaybackStatus")
+    }
+
+    fn UpdatePlayback(self, playing bool) void { self.setStatus(if playing { "Playing" } else { "Paused" }) }
+
+    fn SetStopped(self) void { self.setStatus("Stopped") }
+
+    /// Keeps the position, given in nanoseconds.
+    fn UpdatePosition(self, position i64) void { self.state.Edit(fn(&state mprisState) void capture(position) { state.position = position / 1000 }) }
+}
+
+fn keptTrack(track Option<music.TrackInfo>) Option<music.TrackInfo> {
+    match track {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+/// Writes the cover of a song to a file and gives its address.
+fn coverFile(track Option<music.TrackInfo>) String {
+    const found = track else { return "" }
+    const cover = found.Cover() else { return "" }
+    const path = gio.BuildFilename(gio.GetTmpDir(), "singularity-music-cover.png")
+    cover.SaveToPng(path) else { return "" }
+    "file://" + path
+}
+
+fn NewMprisExporter() MprisExporter {
+    MprisExporter { state = cells.NewCell<mprisState>(mprisState { remote = .None status = "Stopped" position = 0 track = .None artUrl = "" }) }
+}

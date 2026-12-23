@@ -1,0 +1,175 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.mediasources as mediasources
+import sit
+import std.text
+
+/// A place of the sidebar the user chose.
+struct Destination {
+    SourceId String
+    /// The page of the source, empty for its first one.
+    Node String
+    Title String
+}
+
+struct binRow {
+    key String
+    row sinty.SidebarRow
+    parent sit.Box
+}
+
+struct binState {
+    rows col.Vec<binRow>
+    active String
+}
+
+/// The sidebar with the places of the library, the sources and the services.
+struct MediaBin {
+    Sidebar sinty.AppSidebar
+    library sit.Box
+    sources sit.Box
+    services sit.Box
+    sourcesLabel sit.Box
+    servicesLabel sit.Box
+    nowRow sinty.SidebarRow
+    listenRow sinty.SidebarRow
+    search sinty.SearchBubble
+    state cells.Cell<binState>
+    Navigate cells.Signal<Destination>
+    NowPlayingSelected cells.Signal0
+    ListenNowSelected cells.Signal0
+
+    fn Clone(self) MediaBin {
+        MediaBin {
+            Sidebar = self.Sidebar library = self.library sources = self.sources services = self.services sourcesLabel = self.sourcesLabel
+            servicesLabel = self.servicesLabel nowRow = self.nowRow listenRow = self.listenRow search = self.search
+            state = self.state.Clone() Navigate = self.Navigate.Clone() NowPlayingSelected = self.NowPlayingSelected.Clone()
+            ListenNowSelected = self.ListenNowSelected.Clone()
+        }
+    }
+
+    fn Active(self) String { cells.Read<binState, String>(self.state, fn(state binState) String { text.Copy(state.active) }) }
+
+    fn addRow(self, parent sit.Box, sourceId String, node String, icon String, title String) void {
+        const row = sinty.NewSidebarRow(icon, title)
+        const key = binKey(sourceId, node)
+        const bin = self.Clone()
+        const pressed = text.Copy(key)
+        const place = Destination { SourceId = text.Copy(sourceId) Node = text.Copy(node) Title = text.Copy(title) }
+        discard row.Button.OnClicked(fn() void capture($bin, $pressed, $place) {
+            bin.SetActive(pressed)
+            bin.Navigate.Emit(place)
+        })
+        parent.Append(row.Button)
+        self.state.Edit(fn(&state binState) void capture(key, row, parent) {
+            state.rows.Push(binRow { key = text.Copy(key) row = row parent = parent })
+        })
+    }
+
+    fn SetActive(self, key String) void {
+        self.state.Edit(fn(&state binState) void capture(key) { state.active = text.Copy(key) })
+        self.nowRow.SetActive(key == "now")
+        self.listenRow.SetActive(key == "listen")
+        self.state.With(fn(state binState) void capture(key) {
+            state.rows.Each(fn(at i32, item binRow) void capture(key) {
+                discard at
+                item.row.SetActive(text.Equal(item.key, key))
+            })
+        })
+    }
+
+    fn Choose(self, sourceId String, node String) void { self.SetActive(binKey(sourceId, node)) }
+
+    fn FocusSearch(self) void { self.search.GrabFocusEntry() }
+
+    fn ShowNowPlaying(self, visible bool) void { self.nowRow.Button.SetVisible(visible) }
+
+    fn indexOf(self, key String) i32 {
+        cells.Read<binState, i32>(self.state, fn(state binState) i32 capture(key) {
+            var found = -1
+            state.rows.Each(fn(at i32, item binRow) void capture(&found, key) { if text.Equal(item.key, key) { found = at } })
+            found
+        })
+    }
+
+    fn HasSource(self, sourceId String) bool { self.indexOf(binKey(sourceId, "")) >= 0 }
+
+    fn AddSource(self, source mediasources.MediaSource) void {
+        const id = source.Id()
+        if id == music.LocalId() || self.HasSource(id) return
+        const parent = if source.Has(mediasources.FeatureIsolated()) { self.services } else { self.sources }
+        self.addRow(parent, id, "", source.IconName(), source.Title())
+        self.updateSections()
+    }
+
+    fn AddServiceRow(self, id String, icon String, title String) void {
+        if self.HasSource(id) return
+        self.addRow(self.services, id, "", icon, title)
+        self.updateSections()
+    }
+
+    fn RemoveSource(self, sourceId String) void {
+        const at = self.indexOf(binKey(sourceId, ""))
+        if at < 0 return
+        const gone = cells.Change<binState, binRow>(self.state, fn(&state binState) binRow capture(at) { state.rows.RemoveAt(at) })
+        gone.parent.Remove(gone.row.Button)
+        self.updateSections()
+    }
+
+    fn updateSections(self) void {
+        self.sourcesLabel.SetVisible(self.sources.GetFirstChild().IsSome())
+        self.servicesLabel.SetVisible(self.services.GetFirstChild().IsSome())
+    }
+}
+
+fn binKey(sourceId String, node String) String { sourceId + "|" + node }
+
+fn NewMediaBin($openFiles fn() void, $searchChanged fn(String) void) MediaBin {
+    const sidebar = sinty.NewAppSidebar(240)
+    sidebar.Root.AddCssClass("sx-media-bin")
+    discard sidebar.AddBubbleIcon("list-add-symbolic", tr("Open Files"), $openFiles)
+    const search = sidebar.AddBubbleSearch(tr("Search"), $searchChanged)
+    const listen = sit.NewBox(.Vertical, 0)
+    sidebar.Content.Append(listen)
+    const listenRow = sinty.NewSidebarRow("media-playlist-play-symbolic", tr("Listen Now"))
+    listen.Append(listenRow.Button)
+    const nowRow = sinty.NewSidebarRow("media-playback-start-symbolic", tr("Now Playing"))
+    nowRow.Button.SetVisible(false)
+    listen.Append(nowRow.Button)
+    sidebar.Content.Append(sinty.NewSidebarSectionLabel(tr("Library")))
+    const library = sit.NewBox(.Vertical, 0)
+    sidebar.Content.Append(library)
+    const sourcesLabel = sinty.NewSidebarSectionLabel(tr("Sources"))
+    const sources = sit.NewBox(.Vertical, 0)
+    const servicesLabel = sinty.NewSidebarSectionLabel(tr("Services"))
+    const services = sit.NewBox(.Vertical, 0)
+    const bin = MediaBin {
+        Sidebar = sidebar library = library sources = sources services = services sourcesLabel = sourcesLabel servicesLabel = servicesLabel
+        nowRow = nowRow listenRow = listenRow search = search
+        state = cells.NewCell<binState>(binState { rows = col.NewVec<binRow>() active = "" }) Navigate = cells.NewSignal<Destination>()
+        NowPlayingSelected = cells.NewSignal0() ListenNowSelected = cells.NewSignal0()
+    }
+    const listening = bin.Clone()
+    discard listenRow.Button.OnClicked(fn() void capture($listening) {
+        listening.SetActive("listen")
+        listening.ListenNowSelected.Emit()
+    })
+    const playing = bin.Clone()
+    discard nowRow.Button.OnClicked(fn() void capture($playing) {
+        playing.SetActive("now")
+        playing.NowPlayingSelected.Emit()
+    })
+    bin.addRow(library, music.LocalId(), "songs", "audio-x-generic-symbolic", tr("Songs"))
+    bin.addRow(library, music.LocalId(), "albums", "media-optical-symbolic", tr("Albums"))
+    bin.addRow(library, music.LocalId(), "artists", "avatar-default-symbolic", tr("Artists"))
+    sidebar.Content.Append(sourcesLabel)
+    sidebar.Content.Append(sources)
+    sidebar.Content.Append(servicesLabel)
+    sidebar.Content.Append(services)
+    bin.updateSections()
+    bin
+}

@@ -1,0 +1,603 @@
+package main
+
+import music
+import reals
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.mediasources as mediasources
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+
+/// Starting songs, following the player and telling the other services what was heard.
+methods MusicWindow {
+    fn togglePlay(self) void {
+        if self.PlayingTrack().IsNone() return
+        self.player().TogglePlayPause()
+    }
+
+    fn SetPlaying(self, on bool) void {
+        if on != self.Playing() { self.togglePlay() }
+    }
+
+    fn remoteCommand(self, $command mediasources.RemoteCommand) bool {
+        if !self.IsolatedActive() return false
+        const backend = self.isolated() else { return false }
+        backend.Remote.Perform($command, fn(answer Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void { discard answer })
+        true
+    }
+
+    fn NextTrack(self) void { if !self.remoteCommand(.Next) { self.playTrack(self.Queue.Next()) } }
+
+    fn PreviousTrack(self) void { if !self.remoteCommand(.Previous) { self.playTrack(self.Queue.Prev()) } }
+
+    fn PlayIndex(self, index i32) void {
+        self.playTrack(self.Queue.PlayIndex(index))
+        self.updateWelcome()
+    }
+
+    fn StopPlayback(self) void { self.App.RunCommand("stop") }
+
+    fn stop(self) void {
+        const player = self.player()
+        player.Pause()
+        self.seek(0)
+        self.updatePosition(0, player.Duration())
+        self.setPlayingUi(false)
+    }
+
+    fn seek(self, position i64) void {
+        self.player().Seek(position)
+        self.reportTogether(position)
+    }
+
+    /// Goes to a moment in nanoseconds, never past the end.
+    fn SeekTo(self, position i64) void {
+        const duration = self.Duration()
+        self.seek(atLeastZero(if duration > 0 && position > duration { duration } else { position }))
+    }
+
+    fn seekShare(self, share f64) void {
+        const duration = self.Duration()
+        if duration > 0 { self.seek(sinty.TruncateToLong(share * reals.Of(duration))) }
+    }
+
+    fn skip(self, seconds i64) void {
+        const duration = self.Duration()
+        const wanted = atLeastZero(self.Position() + seconds * 1000000000)
+        const position = if duration > 0 && wanted > duration { duration } else { wanted }
+        self.seek(position)
+        self.updatePosition(position, duration)
+    }
+
+    fn applyVolume(self, value f64) void {
+        if self.IsolatedActive() {
+            match self.pipe() {
+                Some(pipe): {
+                    pipe.SetVolume(value)
+                    return
+                }
+                None: {}
+            }
+        }
+        self.player().SetVolume(value)
+    }
+
+    fn OpenUris(self, uris texts.List) void {
+        const start = self.Queue.CurrentIndex() < 0
+        const first = self.Queue.Count()
+        self.Queue.AddUris(uris)
+        if start && self.Queue.Count() > first { self.playTrack(self.Queue.PlayIndex(first)) }
+        self.updateWelcome()
+    }
+
+    fn PlayUris(self, uris texts.List) void {
+        if uris.Len() == 0 return
+        self.player().Pause()
+        self.Queue.Clear()
+        self.Queue.AddUris(uris)
+        self.playTrack(self.Queue.PlayIndex(0))
+        self.updateWelcome()
+    }
+
+    fn playItems(self, request PlayRequest) void {
+        const size = request.Items.Len()
+        if size == 0 return
+        self.finishScrobble()
+        self.player().Pause()
+        self.Queue.Clear()
+        const queue = self.Queue.Clone()
+        request.Items.Each(fn(_at i32, item mediasources.MediaItem) void capture(queue) { queue.AddTrack(music.TrackFromItem(item)) })
+        self.SetShuffle(request.Shuffle)
+        const start = if request.Start < 0 { 0 } else { if request.Start >= size { size - 1 } else { request.Start } }
+        self.playTrack(self.Queue.PlayIndex(start))
+        self.updateWelcome()
+    }
+
+    fn enqueue(self, request EnqueueRequest) void {
+        const wasEmpty = self.Queue.Count() == 0
+        const queue = self.Queue.Clone()
+        const next = request.Next
+        request.Items.Each(fn(_at i32, item mediasources.MediaItem) void capture(queue, next) {
+            const track = music.TrackFromItem(item)
+            if next { queue.InsertNext(track) } else { queue.AddTrack(track) }
+        })
+        self.toast(addedMessage(request.Items.Len()))
+        if wasEmpty { self.playTrack(self.Queue.PlayIndex(0)) }
+    }
+
+    fn useBackend(self, backend music.PlayerBackend) void {
+        const older = self.player()
+        if older.Same(backend) return
+        const remote = cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
+            keptBackend(state.remote)
+        })
+        cells.Look<music.RemoteBackend>(remote, fn(kept music.RemoteBackend) void capture(older) { if kept.Player.Same(older) { kept.Detach() } })
+        cells.Look<music.RemoteBackend>(self.isolated(), fn(kept music.RemoteBackend) void capture(older) {
+            if !kept.Player.Same(older) return
+            if older.IsPlaying() { older.Pause() }
+            kept.Detach()
+        })
+        if older.Same(self.local.Player) { older.Stop() }
+        self.state.Edit(fn(&state windowState) void capture(backend) { state.player = backend.Clone() })
+        self.transport.SetSeekable(true)
+    }
+
+    fn connectBackend(self, backend music.PlayerBackend) void {
+        const moved = self.Clone()
+        const moving = backend.Clone()
+        discard backend.PositionUpdated.Connect(fn(place music.PlayerPlace) void capture($moved, $moving) {
+            if moving.Same(moved.player()) { moved.updatePosition(place.Position, place.Duration) }
+        })
+        const ended = self.Clone()
+        const ending = backend.Clone()
+        discard backend.TrackEnded.Connect(fn() void capture($ended, $ending) { if ending.Same(ended.player()) { ended.trackEnded() } })
+        const toggled = self.Clone()
+        const toggling = backend.Clone()
+        discard backend.PlayingChanged.Connect(fn(playing bool) void capture($toggled, $toggling) {
+            if !toggling.Same(toggled.player()) return
+            toggled.setPlayingUi(playing)
+            toggled.reportTogether(toggled.Position())
+        })
+        const tagged = self.Clone()
+        const tagging = backend.Clone()
+        discard backend.MetadataReady.Connect(fn(tags music.TrackTags) void capture($tagged, $tagging) {
+            if tagging.Same(tagged.player()) { tagged.takeTags(tags) }
+        })
+        const failed = self.Clone()
+        const failing = backend.Clone()
+        discard backend.Failed.Connect(fn(message String) void capture($failed, $failing) {
+            if !failing.Same(failed.player()) return
+            gio.Warning("singularity-music", "music: " + message)
+            cells.Look<music.TrackInfo>(failed.PlayingTrack(), fn(track music.TrackInfo) void capture(failed, message) {
+                if track.SourceId() != "" { failed.toast(i18n.Fill2(tr("Can't play %s: %s"), track.Title(), message)) }
+            })
+        })
+    }
+
+    fn trackEnded(self) void {
+        self.finishScrobble()
+        const next = self.Queue.Next()
+        if next.IsSome() {
+            self.playTrack(next)
+            return
+        }
+        self.setPlayingUi(false)
+        self.mpris.SetStopped()
+    }
+
+    fn takeTags(self, tags music.TrackTags) void {
+        if self.IsolatedActive() return
+        const track = self.Queue.CurrentTrack() else { return }
+        const own = track.SourceId() == ""
+        track.Edit(fn(&facts music.TrackFacts) void capture(tags, own) {
+            if own {
+                cells.Look<String>(tags.Title, fn(title String) void capture(&facts) { facts.Title = text.Copy(title) })
+                cells.Look<String>(tags.Artist, fn(artist String) void capture(&facts) { facts.Artist = text.Copy(artist) })
+                cells.Look<String>(tags.Album, fn(album String) void capture(&facts) { facts.Album = text.Copy(album) })
+            }
+            if tags.Duration > 0 { facts.Duration = tags.Duration }
+            if tags.Cover.IsSome() { facts.Cover = tags.Cover }
+        })
+        self.refreshTrack(track)
+    }
+
+    fn updatePosition(self, position i64, duration i64) void {
+        self.nowPlaying.UpdatePosition(position, duration)
+        self.transport.UpdatePosition(position, duration)
+        self.mpris.UpdatePosition(position)
+        cells.Look<MiniPlayer>(self.mini(), fn(mini MiniPlayer) void capture(position, duration) { mini.UpdatePosition(position, duration) })
+        self.lyrics.UpdatePosition(position)
+        if !self.Playing() return
+        self.state.Edit(fn(&state windowState) void capture(position) {
+            if state.heard.track.IsNone() return
+            const step = position - state.heard.last
+            if state.heard.last >= 0 && step > 0 && step < 2000000000 { state.heard.played += step }
+            state.heard.last = position
+        })
+    }
+
+    fn setPlayingUi(self, playing bool) void {
+        self.nowPlaying.SetPlaying(playing)
+        self.transport.SetPlaying(playing)
+        self.mpris.UpdatePlayback(playing)
+        cells.Look<MiniPlayer>(self.mini(), fn(mini MiniPlayer) void capture(playing) { mini.UpdatePlayback(playing) })
+    }
+
+    fn refreshTrack(self, track music.TrackInfo) void {
+        self.nowPlaying.UpdateTrack(.Some(track.Clone()))
+        self.transport.UpdateTrack(.Some(track.Clone()))
+        self.mpris.UpdateTrack(.Some(track.Clone()))
+        cells.Look<MiniPlayer>(self.mini(), fn(mini MiniPlayer) void capture(track) { mini.UpdateTrack(.Some(track.Clone())) })
+    }
+
+    /// Plays a song on a device of a service.
+    fn playIsolated(self, request RemoteRequest) void {
+        self.finishScrobble()
+        self.cancelResolving()
+        const same = cells.Peek<music.RemoteBackend, bool>(self.isolated(), false, fn(kept music.RemoteBackend) bool capture(request) {
+            kept.Remote.Same(request.Player)
+        })
+        if !same {
+            const made = music.NewRemoteBackend(request.Player)
+            self.connectBackend(made.Player)
+            const synced = self.Clone()
+            discard request.Player.OnStateChanged(fn() void capture($synced) { synced.syncIsolated() })
+            self.state.Edit(fn(&state windowState) void capture(made) { state.isolated = .Some(made.Clone()) })
+        }
+        const backend = self.isolated() else { return }
+        self.useBackend(backend.Player)
+        self.showIsolated(request.Item, fn(track music.TrackInfo) void capture(backend, request) { backend.Start(request.Item, request.Context) })
+        self.setPlayingUi(true)
+        self.lyrics.ShowMessage(tr("No lyrics for songs played on Spotify devices"))
+        self.updateActions()
+        const name = deviceName(request.Player.State().Device)
+        if name != "" { self.toast(i18n.Fill1(tr("Playing on %s"), name)) }
+    }
+
+    fn showIsolated(self, item mediasources.MediaItem, start fn(music.TrackInfo) void) void {
+        const track = music.TrackFromItem(item)
+        track.Edit(fn(&facts music.TrackFacts) void { facts.Resolved = true })
+        self.state.Edit(fn(&state windowState) void capture(track) { state.isolatedTrack = .Some(track.Clone()) })
+        start(track)
+        self.refreshTrack(track)
+        self.loadCover(track)
+    }
+
+    /// Shows the song the device went on with.
+    fn syncIsolated(self) void {
+        if !self.IsolatedActive() return
+        const backend = self.isolated() else { return }
+        const shown = self.isolatedTrack() else { return }
+        const item = backend.Remote.State().Current else { return }
+        const key = item.Key()
+        const same = cells.Peek<mediasources.MediaItem, bool>(shown.Item(), false, fn(kept mediasources.MediaItem) bool capture(key) { kept.Key() == key })
+        if !same { self.showIsolated(item, fn(track music.TrackInfo) void { discard track }) }
+    }
+
+    fn cancelResolving(self) void {
+        const older = cells.Change<windowState, Option<concurrent.CancellationSource>>(self.state, fn(&state windowState) Option<concurrent.CancellationSource> {
+            replace state.resolving with .None
+        })
+        cells.Look<concurrent.CancellationSource>(older, fn(source concurrent.CancellationSource) void { source.Cancel() })
+    }
+
+    fn playTrack(self, wanted Option<music.TrackInfo>) void {
+        const track = wanted else { return }
+        self.state.Edit(fn(&state windowState) void capture(track) {
+            if sameTrack(state.cue.track, track) return
+            state.cue.track = .None
+            state.cue.pending = false
+        })
+        self.finishScrobble()
+        self.cancelResolving()
+        self.refreshTrack(track)
+        self.loadCover(track)
+        const item = track.Item()
+        if !track.Resolved() && item.IsSome() {
+            cells.Look<mediasources.MediaItem>(item, fn(found mediasources.MediaItem) void capture(self, track) { self.resolveAndPlay(track, found) })
+            return
+        }
+        self.useBackend(self.local.Player)
+        self.local.SetHeaders(texts.NewList())
+        self.startLocal(track)
+    }
+
+    fn startLocal(self, track music.TrackInfo) void {
+        const player = self.local.Player.Clone()
+        player.LoadUri(track.Uri())
+        const cue = cells.Change<windowState, Option<cueState>>(self.state, fn(&state windowState) Option<cueState> capture(track) {
+            if !sameTrack(state.cue.track, track) return .None
+            state.cue.track = .None
+            .Some(cueState { track = .None position = state.cue.position play = state.cue.play pending = true })
+        })
+        const wanted = cue else {
+            player.Play()
+            self.afterStart(track)
+            return
+        }
+        player.Pause()
+        const window = self.Clone()
+        const cued = track.Clone()
+        const position = wanted.position
+        const play = wanted.play
+        var tries = 0
+        discard sit.AddTimeout(sit.PriorityDefault(), 50, fn() bool capture($window, $cued, $player, position, play, tries) {
+            const pending = cells.Read<windowState, bool>(window.state, fn(state windowState) bool { state.cue.pending })
+            if !pending || !sameTrack(window.Queue.CurrentTrack(), cued) return false
+            tries += 1
+            if player.Duration() <= 0 && tries < 100 return true
+            window.state.Edit(fn(&state windowState) void { state.cue.pending = false })
+            if position > 0 { player.Seek(position) }
+            window.updatePosition(position, player.Duration())
+            if play {
+                player.Play()
+                window.afterStart(cued)
+                return false
+            }
+            window.selectCurrentRow()
+            window.loadLyrics(cued)
+            window.updateActions()
+            false
+        })
+    }
+
+    fn afterStart(self, track music.TrackInfo) void {
+        self.setPlayingUi(true)
+        self.shareTrack(track)
+        self.selectCurrentRow()
+        cells.Look<MiniPlayer>(self.mini(), fn(mini MiniPlayer) void capture(track) {
+            mini.UpdateTrack(.Some(track.Clone()))
+            mini.UpdatePlayback(true)
+        })
+        self.beginScrobble(track)
+        self.loadLyrics(track)
+        self.updateActions()
+    }
+
+    fn resolveAndPlay(self, track music.TrackInfo, item mediasources.MediaItem) void {
+        const found = self.sources.Find(track.SourceId())
+        const able = cells.Peek<mediasources.MediaSource, bool>(found, false, fn(source mediasources.MediaSource) bool { source.CanResolve() })
+        const source = found else {
+            self.toast(i18n.Fill1(tr("%s was removed"), track.SourceId()))
+            return
+        }
+        if !able {
+            self.toast(i18n.Fill1(tr("%s was removed"), track.SourceId()))
+            return
+        }
+        const cancel = concurrent.NewCancellationSource()
+        const stop = cancel.Token()
+        var fresh Option<concurrent.CancellationSource> = .Some($cancel)
+        self.state.Edit(fn(&state windowState) void capture(&fresh) { state.resolving = replace fresh with .None })
+        const window = self.Clone()
+        const wanted = track.Clone()
+        const cancelled = stop.Clone()
+        source.Resolve(item, stop, fn(result Result<mediasources.Playback, mediasources.MediaProblem>) void capture($window, $wanted, $cancelled) {
+            if cancelled.IsRequested() return
+            match result {
+                Ok(playback): { if sameTrack(window.Queue.CurrentTrack(), wanted) { window.playResolved(wanted, playback) } }
+                Err(problem): { window.resolveFailed(wanted, problem) }
+            }
+        })
+    }
+
+    fn resolveFailed(self, track music.TrackInfo, problem mediasources.MediaProblem) void {
+        match problem.Kind {
+            Cancelled: { return }
+            _: {}
+        }
+        self.toast(i18n.Fill2(tr("Can't play %s: %s"), track.Title(), problem.Message))
+        self.setPlayingUi(false)
+    }
+
+    fn playResolved(self, track music.TrackInfo, playback mediasources.Playback) void {
+        match playback.Kind {
+            Stream: { self.playStream(track, playback) }
+            Remote: { self.playRemotely(track, playback) }
+            _: {
+                const url = if playback.Uri != "" { text.Copy(playback.Uri) } else { track.ExternalUrl() }
+                if url != "" { self.openUri(url) }
+                self.toast(i18n.Fill1(tr("%s opens in its own app"), track.Title()))
+            }
+        }
+    }
+
+    fn playStream(self, track music.TrackInfo, playback mediasources.Playback) void {
+        track.Edit(fn(&facts music.TrackFacts) void capture(playback) {
+            facts.Uri = text.Copy(playback.Uri)
+            facts.Resolved = true
+        })
+        var headers = texts.NewList()
+        const names = playback.GetHeaderNames()
+        var at = 0
+        while at < names.Len() {
+            const name = names.At(at)
+            at += 1
+            headers.Append(text.Copy(name))
+            headers.Append(cells.OrEmpty(playback.GetHeader(name)))
+        }
+        self.useBackend(self.local.Player)
+        self.local.SetHeaders(headers)
+        self.startLocal(track)
+        if playback.StartMs > 0 { self.local.Player.Seek(playback.StartMs * 1000000) }
+    }
+
+    fn playRemotely(self, track music.TrackInfo, playback mediasources.Playback) void {
+        const remote = playerOf(playback) else { return }
+        const item = track.Item() else { return }
+        const before = cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
+            keptBackend(state.remote)
+        })
+        const same = cells.Peek<music.RemoteBackend, bool>(before, false, fn(kept music.RemoteBackend) bool capture(remote) { kept.Remote.Same(remote) })
+        if !same {
+            const made = music.NewRemoteBackend(remote)
+            self.connectBackend(made.Player)
+            self.state.Edit(fn(&state windowState) void capture(made) { state.remote = .Some(made.Clone()) })
+        }
+        const backend = cells.Read<windowState, Option<music.RemoteBackend>>(self.state, fn(state windowState) Option<music.RemoteBackend> {
+            keptBackend(state.remote)
+        }) else { return }
+        self.useBackend(backend.Player)
+        backend.Start(item, .None)
+        self.afterStart(track)
+    }
+
+    fn loadCover(self, track music.TrackInfo) void {
+        if track.Cover().IsSome() return
+        const url = track.ImageUrl()
+        if url == "" {
+            if self.setting("online-artwork", true) && !sameTrack(self.isolatedTrack(), track) { self.enrich(track) }
+            return
+        }
+        const window = self.Clone()
+        const wanted = track.Clone()
+        LoadArtwork(url, fn(loaded Option<sit.Texture>) void capture($window, $wanted) {
+            if loaded.IsNone() || wanted.Cover().IsSome() return
+            wanted.Edit(fn(&facts music.TrackFacts) void capture(loaded) { facts.Cover = loaded })
+            if sameTrack(window.PlayingTrack(), wanted) { window.refreshTrack(wanted) }
+        })
+    }
+
+    fn enrich(self, track music.TrackInfo) void { self.enrichWith(track, track.ToItem(), self.sources.MetadataProviders(), 0) }
+
+    /// Asks the providers of details one after the other until one knows the song.
+    fn enrichWith(self, track music.TrackInfo, item mediasources.MediaItem, providers col.Vec<mediasources.MediaSource>, at i32) void {
+        if at >= providers.Len() return
+        const provider = col.At(providers, at)
+        const window = self.Clone()
+        const wanted = track.Clone()
+        const asked = item.Clone()
+        const rest = col.CloneVec(providers)
+        provider.Enrich(item, freshToken(),
+            fn(result Result<Option<mediasources.MediaItem>, mediasources.MediaProblem>) void capture($window, $wanted, $asked, $rest, at) {
+                const better = enriched(result) else {
+                    window.enrichWith(wanted, asked, rest, at + 1)
+                    return
+                }
+                window.takeDetails(wanted, better)
+            })
+    }
+
+    fn takeDetails(self, track music.TrackInfo, better mediasources.MediaItem) void {
+        if better.ImageUrl != "" && track.ImageUrl() == "" {
+            track.Edit(fn(&facts music.TrackFacts) void capture(better) {
+                facts.ImageUrl = text.Copy(better.ImageUrl)
+                const kept = replace facts.Item with .None else { return }
+                var item = kept
+                if item.ImageUrl == "" { item.ImageUrl = text.Copy(better.ImageUrl) }
+                facts.Item = .Some($item)
+            })
+            self.loadCover(track)
+        }
+        if better.Album != "" && track.Album() == tr("Unknown Album") {
+            track.Edit(fn(&facts music.TrackFacts) void capture(better) { facts.Album = text.Copy(better.Album) })
+        }
+    }
+
+    fn beginScrobble(self, track music.TrackInfo) void {
+        self.state.Edit(fn(&state windowState) void capture(track) {
+            state.heard = listenedState { track = .Some(track.Clone()) started = gio.GetRealTime() / 1000000 played = 0 last = -1 }
+        })
+        if !self.setting("scrobble", true) return
+        const item = track.ToItem()
+        self.sources.Scrobblers().Each(fn(_at i32, source mediasources.MediaSource) void capture(item) {
+            if !source.ScrobblerEnabled() return
+            source.NowPlaying(item, freshToken(), fn(result Result<bool, mediasources.MediaProblem>) void { noteFailure("music: now playing: ", result) })
+        })
+    }
+
+    fn finishScrobble(self) void {
+        const heard = cells.Change<windowState, listenedState>(self.state, fn(&state windowState) listenedState {
+            const over = listenedState { track = keptTrack(state.heard.track) started = state.heard.started played = state.heard.played last = 0 }
+            state.heard.track = .None
+            over
+        })
+        const track = heard.track else { return }
+        if !self.setting("scrobble", true) return
+        const played = heard.played / 1000000
+        const started = heard.started
+        if !mediasources.CountsAsListen(track.Duration() / 1000000, played) return
+        const item = track.ToItem()
+        self.sources.Scrobblers().Each(fn(_at i32, source mediasources.MediaSource) void capture(item, played, started) {
+            if !source.ScrobblerEnabled() return
+            source.Listened(item, played, started, freshToken(), fn(result Result<bool, mediasources.MediaProblem>) void { noteFailure("music: listen: ", result) })
+        })
+    }
+
+    fn loadLyrics(self, track music.TrackInfo) void {
+        const cancel = concurrent.NewCancellationSource()
+        const stop = cancel.Token()
+        var fresh Option<concurrent.CancellationSource> = .Some($cancel)
+        const older = cells.Change<windowState, Option<concurrent.CancellationSource>>(self.state,
+            fn(&state windowState) Option<concurrent.CancellationSource> capture(&fresh) {
+                const kept = replace fresh with .None
+                replace state.lyricsSearch with $kept
+            })
+        cells.Look<concurrent.CancellationSource>(older, fn(source concurrent.CancellationSource) void { source.Cancel() })
+        self.lyrics.ShowMessage(tr("Looking for lyrics…"))
+        self.findLyrics(track.ToItem(), self.lyricsProviders(track.SourceId()), 0, stop)
+    }
+
+    /// The providers of words to ask; without the online ones when the setting is off.
+    fn lyricsProviders(self, sourceId String) col.Vec<mediasources.MediaSource> {
+        const online = self.setting("online-lyrics", true)
+        var providers = col.NewVec<mediasources.MediaSource>()
+        self.sources.MetadataProviders().Each(fn(_at i32, source mediasources.MediaSource) void capture(&providers, online, sourceId) {
+            if !source.Has(mediasources.FeatureLyrics()) return
+            if online || text.Equal(source.Id(), sourceId) { providers.Push(source.Clone()) }
+        })
+        providers
+    }
+
+    fn findLyrics(self, item mediasources.MediaItem, providers col.Vec<mediasources.MediaSource>, at i32, stop concurrent.Cancellation) void {
+        if stop.IsRequested() return
+        if at >= providers.Len() {
+            self.lyrics.ShowMessage(tr("No lyrics for this song"))
+            return
+        }
+        const provider = col.At(providers, at)
+        const window = self.Clone()
+        const asked = item.Clone()
+        const rest = col.CloneVec(providers)
+        const token = stop.Clone()
+        provider.FetchLyrics(item, stop,
+            fn(result Result<Option<mediasources.Lyrics>, mediasources.MediaProblem>) void capture($window, $asked, $rest, $token, at) {
+                if token.IsRequested() return
+                match result {
+                    Ok(found): {
+                        match found {
+                            Some(lyrics): {
+                                window.lyrics.SetLyrics(lyrics)
+                                return
+                            }
+                            None: {}
+                        }
+                    }
+                    Err(problem): { gio.Debug("singularity-music", "music: lyrics: " + problem.Message) }
+                }
+                window.findLyrics(asked, rest, at + 1, token)
+            })
+    }
+}
+
+fn enriched(result Result<Option<mediasources.MediaItem>, mediasources.MediaProblem>) Option<mediasources.MediaItem> {
+    match result {
+        Ok(found): keptItem(found)
+        Err(problem): {
+            gio.Debug("singularity-music", "music: details: " + problem.Message)
+            .None
+        }
+    }
+}
+
+fn noteFailure(what String, result Result<bool, mediasources.MediaProblem>) void {
+    match result {
+        Ok(_): {}
+        Err(problem): { gio.Debug("singularity-music", what + problem.Message) }
+    }
+}

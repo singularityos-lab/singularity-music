@@ -1,0 +1,157 @@
+package music
+
+import sinty.cells as cells
+import sinty.media as media
+import sit
+import sit.gio as gio
+import texts
+
+struct gstState {
+    playbin Option<media.Element>
+    headers Option<media.SourceHeaders>
+    watch Option<media.BusWatch>
+}
+
+/// Plays files and streams on this computer.
+struct GstAudioPlayer {
+    Player PlayerBackend
+    state cells.Cell<gstState>
+
+    fn Clone(self) GstAudioPlayer { GstAudioPlayer { Player = self.Player.Clone() state = self.state.Clone() } }
+
+    /// Sends headers, names and values alternating, with the requests of the next stream.
+    fn SetHeaders(self, pairs texts.List) void {
+        self.state.Edit(fn(&state gstState) void capture(pairs) {
+            const kept = replace state.headers with .None else { return }
+            var headers = kept
+            headers.Set(pairs)
+            state.headers = .Some($headers)
+        })
+    }
+
+    fn turn(self, target media.ElementState) bool {
+        const element = self.element() else { return false }
+        discard element.SetState(target)
+        true
+    }
+
+    fn element(self) Option<media.Element> {
+        cells.Read<gstState, Option<media.Element>>(self.state, fn(state gstState) Option<media.Element> { sharedElement(state.playbin) })
+    }
+
+    fn obey(self, command PlayerCommand) void {
+        match command {
+            Load(uri): {
+                const element = self.element() else { return }
+                discard element.SetState(.Null)
+                discard element.SetText("uri", uri)
+                self.Player.setPlaying(false)
+            }
+            Play: { if self.turn(.Playing) { self.Player.setPlaying(true) } }
+            Pause: {
+                discard self.turn(.Paused)
+                self.Player.setPlaying(false)
+            }
+            Stop: {
+                discard self.turn(.Null)
+                self.Player.setPlaying(false)
+            }
+            Seek(position): {
+                const element = self.element() else { return }
+                discard element.Seek(1.0, media.SeekFlush() | media.SeekKeyUnit(), position + 0, -1)
+            }
+            SetVolume(volume): {
+                const element = self.element() else { return }
+                discard element.SetReal("volume", volume + 0.0)
+            }
+            SetMuted(muted): {
+                const element = self.element() else { return }
+                discard element.SetFlag("mute", if muted { true } else { false })
+            }
+        }
+    }
+
+    fn place(self) PlayerPlace {
+        const element = self.element() else { return PlayerPlace { Position = 0 Duration = 0 } }
+        const position = element.Position() else { 0 }
+        const duration = element.Duration() else { 0 }
+        PlayerPlace { Position = position Duration = duration }
+    }
+
+    fn read(self, message media.Message) void {
+        const name = message.Name()
+        if name == "eos" {
+            self.Player.setPlaying(false)
+            self.Player.TrackEnded.Emit()
+            return
+        }
+        if name == "error" {
+            self.Player.Failed.Emit(message.Problem().Message)
+            return
+        }
+        if name != "tag" return
+        const tags = message.Tags() else { return }
+        self.Player.MetadataReady.Emit(TrackTags {
+            Title = tags.Text("title") Artist = tags.Text("artist") Album = tags.Text("album") Duration = self.place().Duration
+            Cover = pictureTexture(tags)
+        })
+    }
+}
+
+fn pictureTexture(tags media.TagList) Option<sit.Texture> {
+    const sample = tags.Sample("image", 0) else { return .None }
+    const data = sample.Data()
+    match sit.NewTextureFromBytes(data) {
+        Ok(texture): .Some(texture)
+        Err(_): .None
+    }
+}
+
+fn sharedElement(element Option<media.Element>) Option<media.Element> {
+    match element {
+        Some(found): .Some(found.Share())
+        None: .None
+    }
+}
+
+/// The sink chosen for tests and unusual systems, empty for the default one.
+fn chosenSink() String { texts.Trim(cells.OrEmpty(gio.GetenvValue("SINGULARITY_MUSIC_AUDIO_SINK"))) }
+
+fn NewGstAudioPlayer() GstAudioPlayer {
+    const player = GstAudioPlayer {
+        Player = newPlayerBackend() state = cells.NewCell<gstState>(gstState { playbin = .None headers = .None watch = .None })
+    }
+    const actor = player.Clone()
+    const reader = player.Clone()
+    player.Player.attach(fn(command PlayerCommand) void capture($actor) { actor.obey(command) }, fn() PlayerPlace capture($reader) { reader.place() })
+    const element = media.NewNamedElement("playbin", "playbin") else {
+        gio.Warning("singularity-music", "GstAudioPlayer: could not create playbin")
+        return player
+    }
+    const sink = chosenSink()
+    if sink != "" {
+        match media.ParseBin(sink) {
+            Ok(bin): { discard element.SetElement("audio-sink", bin) }
+            Err(problem): { gio.Warning("singularity-music", "GstAudioPlayer: " + problem) }
+        }
+    }
+    var headers Option<media.SourceHeaders> = .Some(media.NewSourceHeaders(element))
+    var watch Option<media.BusWatch> = .None
+    const listener = player.Clone()
+    match element.Bus() {
+        Some(bus): { watch = .Some(media.WatchBus($bus, fn(message media.Message) void capture($listener) { listener.read(message) })) }
+        None: {}
+    }
+    var held Option<media.Element> = .Some($element)
+    player.state.Edit(fn(&state gstState) void capture(&held, &headers, &watch) {
+        state.playbin = replace held with .None
+        state.headers = replace headers with .None
+        state.watch = replace watch with .None
+    })
+    const ticker = player.Clone()
+    discard sit.AddTimeout(sit.PriorityDefault(), 250, fn() bool capture($ticker) {
+        if ticker.Player.IsPlaying() { ticker.Player.PositionUpdated.Emit(ticker.place()) }
+        true
+    })
+    player
+}

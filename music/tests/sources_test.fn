@@ -1,0 +1,303 @@
+package music
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.media as media
+import sinty.mediasources as mediasources
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+
+struct fakeDevice {
+    state mediasources.PlaybackState
+    current Option<mediasources.MediaItem>
+    position i64
+    active bool
+}
+
+@threadlocal
+var device fakeDevice = fakeDevice { state = .Stopped current = .None position = 0 active = false }
+
+fn itemLength(item Option<mediasources.MediaItem>) i64 {
+    match item {
+        Some(found): found.DurationMs
+        None: 0
+    }
+}
+
+fn readDevice() mediasources.RemoteState {
+    device.With(fn(kept fakeDevice) mediasources.RemoteState {
+        mediasources.RemoteState {
+            State = kept.state Current = clonedItem(kept.current) PositionMs = kept.position DurationMs = itemLength(kept.current)
+            Volume = 1.0 Device = .Some(mediasources.NewRemoteDevice("d", "Speaker"))
+        }
+    })
+}
+
+/// Follows a command and tells whether the state changed.
+fn obeyDevice(command mediasources.RemoteCommand) bool {
+    match command {
+        PlayItem(play): {
+            const item = play.Item.Clone()
+            device.Edit(fn(&kept fakeDevice) void capture(item) {
+                kept.current = .Some(item.Clone())
+                kept.state = .Playing
+                kept.position = 1000
+            })
+            return true
+        }
+        Resume: { device.Edit(fn(&kept fakeDevice) void { kept.state = .Playing }) }
+        Pause: { device.Edit(fn(&kept fakeDevice) void { kept.state = .Paused }) }
+        Seek(position): {
+            const place = position + 0
+            device.Edit(fn(&kept fakeDevice) void capture(place) { kept.position = place })
+        }
+        SetActive(active): {
+            const on = if active { true } else { false }
+            device.Edit(fn(&kept fakeDevice) void capture(on) { kept.active = on })
+            return false
+        }
+        _: { return false }
+    }
+    true
+}
+
+struct remoteSlot {
+    player Option<mediasources.RemotePlayer>
+}
+
+@threadlocal
+var told remoteSlot = remoteSlot { player = .None }
+
+fn tellDevice() void {
+    const player = told.With(fn(slot remoteSlot) Option<mediasources.RemotePlayer> {
+        match slot.player {
+            Some(kept): .Some(kept.Clone())
+            None: .None
+        }
+    }) else { return }
+    player.StateChanged()
+}
+
+fn fakeRemote() mediasources.RemotePlayer {
+    const player = mediasources.NewRemotePlayer(readDevice, fn(request mediasources.RemoteRequest) void {
+        if obeyDevice(request.Command) { tellDevice() }
+        request.Done.Call(.Ok(col.NewVec<mediasources.RemoteDevice>()))
+    })
+    told.Edit(fn(&slot remoteSlot) void capture(player) { slot.player = .Some(player.Clone()) })
+    player
+}
+
+/// Runs the loop until a condition holds or the time is over.
+fn waitUntil(limitMs i64, holds fn() bool) bool {
+    const end = gio.GetMonotonicTime() + limitMs * 1000
+    while !holds() && gio.GetMonotonicTime() < end { discard sit.Iterate(false) }
+    holds()
+}
+
+fn freshFolder(name String) String {
+    const path = gio.BuildFilename(gio.XdgUserCacheDir(), "music-test-" + name + "-" + texts.FormatUnsigned(u64Of(gio.GetMonotonicTime()), 10))
+    discard gio.MkdirWithParents(path, 448)
+    path
+}
+
+fn u64Of(value i64) u64 {
+    const whole = u64.From(value) else { 0 }
+    whole
+}
+
+fn makeSong(root String, artist String, album String, title String) void {
+    const folder = gio.BuildFilename(gio.BuildFilename(root, artist), album)
+    discard gio.MkdirWithParents(folder, 448)
+    const path = gio.BuildFilename(folder, title + ".ogg")
+    const description = "audiotestsrc num-buffers=20 ! audioconvert ! taginject tags=\"title=\\\"" + title + "\\\",artist=\\\"" + artist +
+        "\\\",album=\\\"" + album + "\\\"\" ! vorbisenc ! oggmux ! filesink location=\"" + path + "\""
+    const chain = media.ParsePipeline(description) else problem {
+        print(problem)
+        expect(false)
+        return
+    }
+    const bus = chain.Bus() else { return }
+    discard chain.SetState(.Playing)
+    const outcome = bus.PopOutcome(10 * media.MediaSecond())
+    expect(outcome.IsSome())
+    discard chain.SetState(.Null)
+}
+
+fn makeLibrary() String {
+    const root = freshFolder("library")
+    makeSong(root, "Northfield Quartet", "Glass Harbor", "Low Tide")
+    makeSong(root, "Northfield Quartet", "Glass Harbor", "Lantern Walk")
+    makeSong(root, "Mira Okafor", "Paper Satellites", "Kitebound")
+    root
+}
+
+fn idle() concurrent.Cancellation {
+    const source = concurrent.NewCancellationSource()
+    source.Token()
+}
+
+fn pageOf(result Result<mediasources.MediaPage, mediasources.MediaProblem>) Option<mediasources.MediaPage> {
+    match result {
+        Ok(page): .Some(page.Clone())
+        Err(problem): {
+            print(problem.Message)
+            .None
+        }
+    }
+}
+
+struct answer {
+    done bool
+    page Option<mediasources.MediaPage>
+}
+
+fn waitPage(reply cells.Cell<answer>) mediasources.MediaPage {
+    expect(waitUntil(20000, fn() bool capture(reply) { cells.Read<answer, bool>(reply, fn(state answer) bool { state.done }) }))
+    const page = cells.Change<answer, Option<mediasources.MediaPage>>(reply, fn(&state answer) Option<mediasources.MediaPage> {
+        replace state.page with .None
+    }) else { return mediasources.NewMediaPage("") }
+    page
+}
+
+fn askPage(source mediasources.MediaSource, node String, query String) mediasources.MediaPage {
+    const reply = cells.NewCell<answer>(answer { done = false page = .None })
+    const kept = reply.Clone()
+    const receive = fn(result Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($kept) {
+        kept.Edit(fn(&state answer) void capture(result) {
+            state.done = true
+            state.page = pageOf(result)
+        })
+    }
+    if query != "" {
+        source.Search(query, mediasources.KindAudio(), "", idle(), $receive)
+        return waitPage(reply)
+    }
+    source.Browse(node, "", idle(), $receive)
+    waitPage(reply)
+}
+
+fn itemAt(page mediasources.MediaPage, at i32) mediasources.MediaItem {
+    if at < page.Items.Len() return col.At(page.Items, at)
+    expect(false)
+    mediasources.NewMediaItem("", "", .Track, "")
+}
+
+test "the local source lists, searches and plays the library" {
+    const library = OpenMusicLibrary()
+    library.SetFolder(makeLibrary())
+    const source = NewLocalSource(library)
+    const root = askPage(source, "", "")
+    expect(root.Items.Len() == 3 && itemAt(root, 0).Subtitle == "3 songs")
+    const songs = askPage(source, "songs", "")
+    expect(songs.Items.Len() == 3 && itemAt(songs, 0).Title == "Kitebound" && itemAt(songs, 1).Title == "Lantern Walk")
+    const albums = askPage(source, "albums", "")
+    expect(albums.Items.Len() == 2 && mediasources.ItemKindId(itemAt(albums, 0).Kind) == "album")
+    const harbor = if itemAt(albums, 0).Title == "Glass Harbor" { itemAt(albums, 0) } else { itemAt(albums, 1) }
+    const tracks = askPage(source, harbor.Id, "")
+    expect(tracks.Items.Len() == 2 && tracks.Title == "Glass Harbor")
+    const artists = askPage(source, "artists", "")
+    expect(artists.Items.Len() == 2)
+    const by = askPage(source, itemAt(artists, 1).Id, "")
+    expect(by.Items.Len() == 1 && mediasources.ItemKindId(itemAt(by, 0).Kind) == "album")
+    const found = askPage(source, "", "tide")
+    expect(found.Items.Len() == 1 && itemAt(found, 0).Title == "Low Tide")
+    const tide = itemAt(found, 0)
+    var uri = ""
+    source.Resolve(tide, idle(), fn(result Result<mediasources.Playback, mediasources.MediaProblem>) void capture(&uri) {
+        match result {
+            Ok(playback): { uri = text.Copy(playback.Uri) }
+            Err(_): {}
+        }
+    })
+    expect(text.StartsWith(uri, "file://") && text.EndsWith(uri, "Low%20Tide.ogg"))
+    const track = TrackFromItem(tide)
+    expect(!track.Resolved() && track.SourceId() == "local" && track.Artist() == "Northfield Quartet")
+    expect(track.ToItem().Key() == tide.Key())
+    library.SetFolder(gio.BuildFilename(gio.XdgUserCacheDir(), "music-test-missing"))
+    library.Invalidate()
+    const empty = askPage(source, "songs", "")
+    expect(empty.Items.Len() == 0 && empty.ActionUri == "music:open-files")
+}
+
+test "a device elsewhere plays through the backend" {
+    const backend = NewRemoteBackend(fakeRemote())
+    const states = cells.Flags()
+    const heard = states.Clone()
+    discard backend.Player.PlayingChanged.Connect(fn(playing bool) void capture($heard) { heard.Add(if playing { true } else { false }) })
+    var item = mediasources.NewMediaItem("spotify", "x/track/1", .Track, "Song")
+    item.DurationMs = 200000
+    backend.Start(item, .None)
+    expect(device.With(fn(kept fakeDevice) bool { kept.active }))
+    expect(backend.Player.IsPlaying() && states.Size() == 1 && states.At(0))
+    expect(backend.Player.Position() >= 1000000000 && backend.Player.Duration() == 200000000000)
+    backend.Player.Pause()
+    expect(!backend.Player.IsPlaying() && states.Size() == 2 && !states.At(1))
+    backend.Player.Seek(5000000000)
+    expect(device.With(fn(kept fakeDevice) bool { kept.position == 5000 }))
+    backend.Player.Stop()
+    expect(!device.With(fn(kept fakeDevice) bool { kept.active }))
+}
+
+test "a pipe plays on when its writer leaves" {
+    const path = gio.BuildFilename(freshFolder("pipe"), "pcm")
+    var command = texts.NewList()
+    command.Append("mkfifo")
+    command.Append(text.Copy(path))
+    const made = sinty.RunCommand(command, 0) else {
+        expect(false)
+        return
+    }
+    expect(made.Succeeded)
+    const player = NewPipeAudioPlayer(path, 44100, 2)
+    player.sink("fakesink sync=false")
+    player.Start()
+    var round u64 = 1
+    while round <= 2 {
+        const target = text.Copy(path)
+        var write = texts.NewList()
+        write.Append("dd")
+        write.Append("if=/dev/zero")
+        write.Append("of=" + target)
+        write.Append("bs=44100")
+        write.Append("count=1")
+        discard sinty.RunWithResult<Result<sinty.CommandResult, String>>(
+            fn() Result<sinty.CommandResult, String> capture($write) { sinty.RunCommand(write, 0) },
+            fn(_result Result<sinty.CommandResult, String>) void {}
+        )
+        const want = round * 44100 - 4096
+        expect(waitUntil(5000, fn() bool capture(player, want) { player.BytesSeen() >= want }))
+        round += 1
+    }
+    player.SetVolume(0.3)
+    player.Stop()
+}
+
+test "the queue goes on, back and around" {
+    const queue = NewPlaylist()
+    expect(queue.Next().IsNone())
+    queue.AddUri("file:///music/One%20Song.mp3")
+    queue.AddUri("https://example.org/two.ogg?x=1")
+    queue.AddUri("file:///music/three.flac")
+    const first = queue.PlayIndex(0) else { return }
+    expect(first.Title() == "One Song" && queue.CurrentIndex() == 0)
+    queue.InsertNext(TrackFromItem(mediasources.NewMediaItem("local", "x", .Track, "Between")))
+    const between = queue.Next() else { return }
+    expect(between.Title() == "Between")
+    const two = queue.Next() else { return }
+    expect(two.Title() == "two")
+    discard queue.Next()
+    expect(queue.Next().IsNone())
+    queue.SetRepeatAll(true)
+    discard queue.Next()
+    expect(queue.CurrentIndex() == 0)
+    discard queue.Prev()
+    expect(queue.CurrentIndex() == 3)
+    queue.RemoveAt(3)
+    expect(queue.CurrentIndex() == 2)
+    queue.Clear()
+    expect(queue.Count() == 0 && queue.CurrentIndex() == -1)
+}

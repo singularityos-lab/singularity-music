@@ -1,0 +1,4 @@
+format foundation.workspace/v1
+member music music library
+member musicwidget widget library
+member singularity-music singularity-music

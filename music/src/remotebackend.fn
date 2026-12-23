@@ -1,0 +1,131 @@
+package music
+
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.mediasources as mediasources
+import sit
+import sit.gio as gio
+import std.text
+
+struct remoteState {
+    lastKey String
+    active bool
+    tick u32
+    basePosition i64
+    baseTime i64
+}
+
+/// Plays on a device elsewhere through the remote control of a source.
+struct RemoteBackend {
+    Player PlayerBackend
+    Remote mediasources.RemotePlayer
+    state cells.Cell<remoteState>
+
+    fn Clone(self) RemoteBackend {
+        RemoteBackend { Player = self.Player.Clone() Remote = self.Remote.Clone() state = self.state.Clone() }
+    }
+
+    fn active(self) bool { cells.Read<remoteState, bool>(self.state, fn(state remoteState) bool { state.active }) }
+
+    /// Starts an item on the device, inside the album or the list it belongs to.
+    fn Start(self, item mediasources.MediaItem, context Option<mediasources.MediaItem>) void {
+        self.state.Edit(fn(&state remoteState) void capture(item) {
+            state.lastKey = item.Key()
+            state.active = true
+        })
+        self.Remote.SetActive(true)
+        self.perform(.PlayItem(mediasources.RemotePlay { Item = item.Clone() Context = clonedItem(context) }))
+        const ticking = cells.Read<remoteState, bool>(self.state, fn(state remoteState) bool { state.tick != 0 })
+        if ticking return
+        const backend = self.Clone()
+        const tick = sit.AddTimeout(sit.PriorityDefault(), 500, fn() bool capture($backend) {
+            if !backend.active() {
+                backend.state.Edit(fn(&state remoteState) void { state.tick = 0 })
+                return false
+            }
+            backend.Player.PositionUpdated.Emit(backend.place())
+            true
+        })
+        self.state.Edit(fn(&state remoteState) void capture(tick) { state.tick = tick })
+    }
+
+    /// Stops following the device, which plays on.
+    fn Detach(self) void {
+        self.state.Edit(fn(&state remoteState) void { state.active = false })
+        self.Remote.SetActive(false)
+    }
+
+    fn follow(self) void {
+        if !self.active() return
+        const remote = self.Remote.State()
+        const playing = mediasources.SamePlaybackState(remote.State, .Playing)
+        const base = remote.PositionMs * 1000000
+        const now = gio.GetMonotonicTime()
+        self.state.Edit(fn(&state remoteState) void capture(base, now) {
+            state.basePosition = base
+            state.baseTime = now
+        })
+        self.Player.setPlaying(playing)
+        const current = remote.Current else { return }
+        const key = current.Key()
+        const fresh = cells.Change<remoteState, bool>(self.state, fn(&state remoteState) bool capture(key) {
+            if text.Equal(state.lastKey, key) return false
+            state.lastKey = text.Copy(key)
+            true
+        })
+        if !fresh return
+        self.Player.MetadataReady.Emit(TrackTags {
+            Title = .Some(text.Copy(current.Title)) Artist = .Some(text.Copy(current.Artist)) Album = .Some(text.Copy(current.Album))
+            Duration = current.DurationMs * 1000000 Cover = .None
+        })
+    }
+
+    fn perform(self, $command mediasources.RemoteCommand) void {
+        const failed = self.Player.Failed.Clone()
+        self.Remote.Perform($command, fn(result Result<col.Vec<mediasources.RemoteDevice>, mediasources.MediaProblem>) void capture($failed) {
+            match result {
+                Ok(_): {}
+                Err(problem): { failed.Emit(problem.Message) }
+            }
+        })
+    }
+
+    fn obey(self, command PlayerCommand) void {
+        match command {
+            Load(_): {}
+            Play: { self.perform(.Resume) }
+            Pause: { self.perform(.Pause) }
+            Stop: {
+                if self.Player.IsPlaying() { self.perform(.Pause) }
+                self.Detach()
+            }
+            Seek(position): { self.perform(.Seek(position / 1000000)) }
+            SetVolume(volume): { self.perform(.SetVolume(volume + 0.0)) }
+            SetMuted(muted): { if muted { self.perform(.SetVolume(0.0)) } }
+        }
+    }
+
+    fn place(self) PlayerPlace {
+        const duration = self.Remote.State().DurationMs * 1000000
+        const playing = self.Player.IsPlaying()
+        const now = gio.GetMonotonicTime()
+        const position = cells.Read<remoteState, i64>(self.state, fn(state remoteState) i64 capture(playing, now) {
+            if playing && state.baseTime > 0 return state.basePosition + (now - state.baseTime) * 1000
+            state.basePosition
+        })
+        PlayerPlace { Position = if duration > 0 && position > duration { duration } else { position } Duration = duration }
+    }
+}
+
+fn NewRemoteBackend(remote mediasources.RemotePlayer) RemoteBackend {
+    const backend = RemoteBackend {
+        Player = newPlayerBackend() Remote = remote.Clone()
+        state = cells.NewCell<remoteState>(remoteState { lastKey = "" active = false tick = 0 basePosition = 0 baseTime = 0 })
+    }
+    const actor = backend.Clone()
+    const reader = backend.Clone()
+    backend.Player.attach(fn(command PlayerCommand) void capture($actor) { actor.obey(command) }, fn() PlayerPlace capture($reader) { reader.place() })
+    const follower = backend.Clone()
+    discard remote.OnStateChanged(fn() void capture($follower) { follower.follow() })
+    backend
+}

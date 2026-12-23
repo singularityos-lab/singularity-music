@@ -1,0 +1,118 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.bytes
+import std.text
+import texts
+
+/// The longest side of a kept picture, in pixels.
+fn artworkSide() i32 { 512 }
+
+/// How many pictures stay in memory.
+fn artworkKept() i32 { 300 }
+
+struct artworkState {
+    textures col.Map<sit.Texture>
+    order texts.List
+    agent String
+}
+
+@threadlocal
+var artworks artworkState = artworkState { textures = col.NewMap<sit.Texture>() order = texts.NewList() agent = "" }
+
+/// Sets the name the app gives itself when it downloads pictures.
+fn SetArtworkAgent(agent String) void { artworks.Edit(fn(&state artworkState) void capture(agent) { state.agent = text.Copy(agent) }) }
+
+fn rememberArtwork(url String, texture sit.Texture) void {
+    artworks.Edit(fn(&state artworkState) void capture(url, texture) {
+        state.textures.Set(url, texture)
+        state.order.Append(text.Copy(url))
+        while state.order.Len() > artworkKept() {
+            discard state.textures.Remove(state.order.At(0))
+            state.order = state.order.WithoutAt(0)
+        }
+    })
+}
+
+/// The picture of an address when it is already loaded.
+fn CachedArtwork(url String) Option<sit.Texture> {
+    artworks.With(fn(state artworkState) Option<sit.Texture> capture(url) {
+        var found Option<sit.Texture> = .None
+        discard state.textures.Visit(url, fn(texture sit.Texture) void capture(&found) { found = .Some(texture) })
+        found
+    })
+}
+
+/// Loads the picture of an address, from the cache on disk when it was downloaded before.
+fn LoadArtwork(url String, $done fn(Option<sit.Texture>) void) void {
+    if url == "" {
+        done(.None)
+        return
+    }
+    const kept = CachedArtwork(url)
+    if kept.IsSome() {
+        done(kept)
+        return
+    }
+    const address = text.Copy(url)
+    const known = text.Copy(url)
+    const agent = artworks.With(fn(state artworkState) String { text.Copy(state.agent) })
+    discard sinty.RunWithResult<Option<sinty.ScaledImage>>(
+        fn() Option<sinty.ScaledImage> capture($address, $agent) { readArtwork(address, agent) },
+        fn(image Option<sinty.ScaledImage>) void capture($known, $done) {
+            const texture = artworkTexture(image)
+            match texture {
+                Some(found): { rememberArtwork(known, found) }
+                None: {}
+            }
+            done(texture)
+        }
+    )
+}
+
+fn artworkTexture(image Option<sinty.ScaledImage>) Option<sit.Texture> {
+    match image {
+        Some(found): {
+            match sinty.ScaledImageTexture(found) {
+                Ok(texture): .Some(texture)
+                Err(_): .None
+            }
+        }
+        None: .None
+    }
+}
+
+fn artworkFolder() String { gio.BuildFilename(gio.BuildFilename(gio.XdgUserCacheDir(), "dev.sinty.music"), "artwork") }
+
+/// Reads a picture from a file or a web address. Blocks.
+fn readArtwork(url String, agent String) Option<sinty.ScaledImage> {
+    if !text.StartsWith(url, "http://") && !text.StartsWith(url, "https://") {
+        const file = gio.FilenameFromUri(url) else { return .None }
+        return scaledFile(file.Filename)
+    }
+    const path = gio.BuildFilename(artworkFolder(), gio.ComputeChecksumForString(.Md5, url))
+    if gio.FileTest(path, gio.FileTestExists()) return scaledFile(path)
+    var request = sinty.NewHttpCall("GET", url)
+    request.TimeoutSeconds = 30
+    request.Limit = 16777216
+    if agent != "" { request.SetHeader("User-Agent", agent) }
+    const answer = sinty.ExchangeHttp(request) else { return .None }
+    if answer.Status != 200 || answer.Data.Len() == 0 return .None
+    discard gio.MkdirWithParents(artworkFolder(), 448)
+    gio.FileSetContents(path, answer.Data) else { return .None }
+    scaledArtwork(answer.Data)
+}
+
+fn scaledFile(path String) Option<sinty.ScaledImage> {
+    const data = gio.FileGetContents(path) else { return .None }
+    scaledArtwork(data)
+}
+
+/// Decodes a picture to the largest size that fits the side kept.
+fn scaledArtwork(data bytes.Bytes) Option<sinty.ScaledImage> {
+    const image = sinty.DecodeScaledImage(data, artworkSide(), artworkSide()) else { return .None }
+    .Some(image)
+}

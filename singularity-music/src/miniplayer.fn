@@ -1,0 +1,126 @@
+package main
+
+import music
+import sinty
+import sinty.cells as cells
+import sit
+
+/// The small window with the song that plays, shown in place of the main one.
+struct MiniPlayer {
+    Window sit.ApplicationWindow
+    cover sit.Image
+    title sit.Label
+    artist sit.Label
+    Play sit.Button
+    Previous sit.Button
+    Next sit.Button
+    Expand sit.Button
+    seek sit.Scale
+    seeking cells.Cell<bool>
+    SeekRequested cells.Signal<f64>
+
+    fn Clone(self) MiniPlayer {
+        MiniPlayer {
+            Window = self.Window cover = self.cover title = self.title artist = self.artist Play = self.Play Previous = self.Previous
+            Next = self.Next Expand = self.Expand seek = self.seek seeking = self.seeking.Clone() SeekRequested = self.SeekRequested.Clone()
+        }
+    }
+
+    fn UpdateTrack(self, track Option<music.TrackInfo>) void {
+        const found = track else {
+            self.title.SetLabel(tr("No track playing"))
+            self.artist.SetLabel("")
+            self.cover.SetFromIconName("audio-x-generic")
+            return
+        }
+        self.title.SetLabel(found.Title())
+        self.artist.SetLabel(found.Artist())
+        match found.Cover() {
+            Some(texture): { self.cover.SetFromPaintable(texture) }
+            None: { self.cover.SetFromIconName("audio-x-generic") }
+        }
+    }
+
+    fn UpdatePlayback(self, playing bool) void { self.Play.SetIconName(playIcon(playing)) }
+
+    fn ResetPosition(self) void { self.seek.SetValue(0.0) }
+
+    fn UpdatePosition(self, position i64, duration i64) void {
+        if duration <= 0 || cells.Read<bool, bool>(self.seeking, fn(seeking bool) bool { seeking }) return
+        self.seek.SetValue(shareOf(position, duration))
+    }
+}
+
+fn miniLabel(value String, css String) sit.Label {
+    const label = sit.NewLabel(value)
+    label.AddCssClass(css)
+    label.SetHalign(.Start)
+    label.SetEllipsize(.End)
+    label.SetMaxWidthChars(22)
+    label
+}
+
+fn miniButton(icon String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.AddCssClass("circular")
+    button.SetTooltipText(tooltip)
+    button
+}
+
+fn NewMiniPlayer(host sinty.AppHost) MiniPlayer {
+    const window = sit.NewApplicationWindow(host.Application.Native)
+    window.SetResizable(false)
+    window.SetDecorated(false)
+    window.SetDefaultSize(340, 90)
+    window.AddCssClass("mini-player")
+    const box = sit.NewBox(.Horizontal, 0)
+    box.AddCssClass("mini-player-box")
+    const cover = sit.NewImageFromIconName("audio-x-generic")
+    cover.SetPixelSize(64)
+    cover.AddCssClass("mini-player-cover")
+    cover.SetMarginStart(12)
+    cover.SetMarginEnd(12)
+    cover.SetValign(.Center)
+    box.Append(cover)
+    const info = sit.NewBox(.Vertical, 2)
+    info.SetValign(.Center)
+    info.SetHexpand(true)
+    info.SetMarginEnd(8)
+    const title = miniLabel(tr("No track playing"), "mini-player-title")
+    info.Append(title)
+    const artist = miniLabel("", "mini-player-artist")
+    info.Append(artist)
+    const seek = sit.NewScaleWithRange(.Horizontal, 0.0, 1.0, 0.001)
+    seek.SetDrawValue(false)
+    seek.SetHexpand(true)
+    seek.AddCssClass("mini-seek")
+    seek.SetMarginTop(4)
+    info.Append(seek)
+    box.Append(info)
+    const controls = sit.NewBox(.Horizontal, 4)
+    controls.SetValign(.Center)
+    controls.SetMarginEnd(8)
+    const previous = miniButton("media-skip-backward-symbolic", tr("Previous"))
+    const play = miniButton("media-playback-start-symbolic", tr("Play / Pause"))
+    const next = miniButton("media-skip-forward-symbolic", tr("Next"))
+    const expand = miniButton("view-restore-symbolic", tr("Open full player"))
+    controls.Append(previous)
+    controls.Append(play)
+    controls.Append(next)
+    controls.Append(expand)
+    box.Append(controls)
+    window.SetChild(box)
+    const mini = MiniPlayer {
+        Window = window cover = cover title = title artist = artist Play = play Previous = previous Next = next Expand = expand seek = seek
+        seeking = cells.NewCell<bool>(false) SeekRequested = cells.NewSignal<f64>()
+    }
+    const seeker = mini.Clone()
+    discard seek.OnChangeValue(fn(_kind sit.ScrollType, value f64) bool capture($seeker) {
+        seeker.seeking.Edit(fn(&seeking bool) void { seeking = true })
+        seeker.SeekRequested.Emit(value)
+        seeker.seeking.Edit(fn(&seeking bool) void { seeking = false })
+        false
+    })
+    mini
+}

@@ -1,0 +1,245 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.mediasources as mediasources
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+
+/// Songs to play from one on, in order or shuffled.
+struct PlayRequest {
+    Items col.Vec<mediasources.MediaItem>
+    Start i32
+    Shuffle bool
+}
+
+struct listenState {
+    source Option<mediasources.MediaSource>
+    hero Option<mediasources.MediaItem>
+    recent col.Vec<mediasources.MediaItem>
+    artists col.Vec<mediasources.MediaItem>
+    serial i32
+}
+
+/// The first page, with the newest albums and the artists.
+struct ListenNowPage {
+    Root sit.Box
+    hero sinty.MediaHero
+    recent sinty.MediaShelf
+    artists sinty.MediaShelf
+    state cells.Cell<listenState>
+    PlayItems cells.Signal<PlayRequest>
+    OpenItem cells.Signal<mediasources.MediaItem>
+
+    fn Clone(self) ListenNowPage {
+        ListenNowPage {
+            Root = self.Root hero = self.hero recent = self.recent artists = self.artists state = self.state.Clone()
+            PlayItems = self.PlayItems.Clone() OpenItem = self.OpenItem.Clone()
+        }
+    }
+
+    fn source(self) Option<mediasources.MediaSource> {
+        cells.Read<listenState, Option<mediasources.MediaSource>>(self.state, fn(state listenState) Option<mediasources.MediaSource> {
+            keptSource(state.source)
+        })
+    }
+
+    fn SetSource(self, source mediasources.MediaSource) void {
+        self.state.Edit(fn(&state listenState) void capture(source) { state.source = .Some(source.Clone()) })
+        self.Reload()
+    }
+
+    fn serial(self) i32 { cells.Read<listenState, i32>(self.state, fn(state listenState) i32 { state.serial }) }
+
+    fn Reload(self) void {
+        const source = self.source() else { return }
+        if !source.CanBrowse() return
+        const serial = cells.Change<listenState, i32>(self.state, fn(&state listenState) i32 {
+            state.serial += 1
+            state.serial
+        })
+        const page = self.Clone()
+        const again = source.Clone()
+        source.Browse("recent", "", freshToken(), fn(result Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($page, $again, serial) {
+            const recent = pageItems(result) else { return }
+            const shown = page.Clone()
+            again.Browse("artists", "", freshToken(), fn(answer Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($shown, $recent, serial) {
+                const artists = pageItems(answer) else { return }
+                if shown.serial() == serial { shown.show(recent, artists) }
+            })
+        })
+    }
+
+    fn show(self, recent col.Vec<mediasources.MediaItem>, artists col.Vec<mediasources.MediaItem>) void {
+        self.recent.Clear()
+        self.artists.Clear()
+        var hero Option<mediasources.MediaItem> = .None
+        var albums = col.NewVec<mediasources.MediaItem>()
+        recent.Each(fn(_at i32, item mediasources.MediaItem) void capture(&hero, &albums, self) {
+            if mediasources.ItemKindId(item.Kind) != "album" return
+            if hero.IsNone() {
+                hero = .Some(item.Clone())
+                return
+            }
+            albums.Push(item.Clone())
+            ShowArt(self.recent.AppendTile("singularity-music-album", item.Title, item.Artist, .Some(item.Key())), item.ImageUrl)
+        })
+        var people = col.NewVec<mediasources.MediaItem>()
+        artists.Each(fn(_at i32, item mediasources.MediaItem) void capture(&people, self) {
+            if mediasources.ItemKindId(item.Kind) != "artist" return
+            people.Push(item.Clone())
+            ShowArt(self.artists.AppendTile("singularity-music-artist", item.Title, item.Subtitle, .Some(item.Key())), item.ImageUrl)
+        })
+        self.hero.Box.SetVisible(hero.IsSome())
+        cells.Look<mediasources.MediaItem>(hero, fn(item mediasources.MediaItem) void capture(self) {
+            self.hero.SetTitle(item.Title)
+            self.hero.SetSubtitle(item.Artist)
+            self.hero.Art.SetPaintable(.None)
+            ShowArt(self.hero.Art, item.ImageUrl)
+        })
+        self.recent.Box.SetVisible(albums.Len() > 0)
+        self.artists.Box.SetVisible(people.Len() > 0)
+        self.state.Edit(fn(&state listenState) void capture(hero, albums, people) {
+            state.hero = keptItem(hero)
+            state.recent = col.CloneVec(albums)
+            state.artists = col.CloneVec(people)
+        })
+    }
+
+    fn openAt(self, artists bool, index u32) void {
+        const at = i32.From(index) else { return }
+        const item = cells.Read<listenState, Option<mediasources.MediaItem>>(self.state,
+            fn(state listenState) Option<mediasources.MediaItem> capture(artists, at) {
+                if artists return itemOf(state.artists, at)
+                itemOf(state.recent, at)
+            }) else { return }
+        self.OpenItem.Emit(item)
+    }
+
+    fn playHero(self, shuffle bool) void {
+        const album = cells.Read<listenState, Option<mediasources.MediaItem>>(self.state,
+            fn(state listenState) Option<mediasources.MediaItem> { keptItem(state.hero) }) else { return }
+        const source = self.source() else { return }
+        if !source.CanBrowse() return
+        const page = self.Clone()
+        source.Browse(album.Id, "", freshToken(), fn(result Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($page, shuffle) {
+            match result {
+                Ok(found): {
+                    const tracks = playableItems(found.Items)
+                    if tracks.Len() > 0 { page.PlayItems.Emit(PlayRequest { Items = tracks Start = 0 Shuffle = shuffle }) }
+                }
+                Err(problem): { gio.Warning("singularity-music", "listen now: " + problem.Message) }
+            }
+        })
+    }
+
+    fn FocusStart(self) void { if self.hero.Box.GetVisible() { self.hero.FocusPrimary() } }
+}
+
+fn freshToken() concurrent.Cancellation {
+    const source = concurrent.NewCancellationSource()
+    source.Token()
+}
+
+fn keptSource(source Option<mediasources.MediaSource>) Option<mediasources.MediaSource> {
+    match source {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn keptItem(item Option<mediasources.MediaItem>) Option<mediasources.MediaItem> {
+    match item {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn itemOf(items col.Vec<mediasources.MediaItem>, at i32) Option<mediasources.MediaItem> {
+    if at < 0 || at >= items.Len() return .None
+    .Some(col.At(items, at))
+}
+
+fn pageItems(result Result<mediasources.MediaPage, mediasources.MediaProblem>) Option<col.Vec<mediasources.MediaItem>> {
+    match result {
+        Ok(page): .Some(col.CloneVec(page.Items))
+        Err(_): .None
+    }
+}
+
+/// The songs among the items of a page.
+fn playableItems(items col.Vec<mediasources.MediaItem>) col.Vec<mediasources.MediaItem> {
+    var tracks = col.NewVec<mediasources.MediaItem>()
+    items.Each(fn(_at i32, item mediasources.MediaItem) void capture(&tracks) {
+        if item.Playable && !mediasources.IsContainer(item.Kind) { tracks.Push(item.Clone()) }
+    })
+    tracks
+}
+
+/// Shows the picture of an address once it is loaded.
+fn ShowArt(art sinty.MediaArt, url String) void {
+    if url == "" return
+    match CachedArtwork(url) {
+        Some(texture): {
+            art.SetPaintable(.Some(texture))
+            return
+        }
+        None: {}
+    }
+    LoadArtwork(url, fn(loaded Option<sit.Texture>) void capture(art) {
+        match loaded {
+            Some(texture): { art.SetPaintable(.Some(texture)) }
+            None: {}
+        }
+    })
+}
+
+fn NewListenNowPage() ListenNowPage {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("music-listen-now")
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetVexpand(true)
+    const column = sit.NewBox(.Vertical, 28)
+    column.SetMarginTop(16)
+    column.SetMarginBottom(24)
+    column.SetMarginStart(24)
+    column.SetMarginEnd(24)
+    const heading = sit.NewLabel(tr("Listen Now"))
+    heading.SetXalign(0.0)
+    heading.AddCssClass("title-2")
+    column.Append(heading)
+    const hero = sinty.NewMediaHero("singularity-music-album", 200, 0)
+    hero.SetEyebrow(tr("Recently Added"))
+    hero.SetPrimaryLabel(tr("Play"))
+    hero.SetSecondaryLabel(tr("Shuffle"))
+    hero.Box.SetVisible(false)
+    column.Append(hero.Box)
+    const recent = sinty.NewMediaShelf(tr("Recently Added"), 160, false)
+    recent.Box.SetVisible(false)
+    column.Append(recent.Box)
+    const artists = sinty.NewMediaShelf(tr("Artists"), 132, true)
+    artists.Box.SetVisible(false)
+    column.Append(artists.Box)
+    scroll.SetChild(column)
+    root.Append(scroll)
+    const page = ListenNowPage {
+        Root = root hero = hero recent = recent artists = artists
+        state = cells.NewCell<listenState>(listenState {
+            source = .None hero = .None recent = col.NewVec<mediasources.MediaItem>() artists = col.NewVec<mediasources.MediaItem>() serial = 0
+        })
+        PlayItems = cells.NewSignal<PlayRequest>() OpenItem = cells.NewSignal<mediasources.MediaItem>()
+    }
+    const player = page.Clone()
+    hero.OnPrimaryClicked(fn() void capture($player) { player.playHero(false) })
+    const shuffler = page.Clone()
+    hero.OnSecondaryClicked(fn() void capture($shuffler) { shuffler.playHero(true) })
+    const opener = page.Clone()
+    recent.OnItemActivated(fn(index u32) void capture($opener) { opener.openAt(false, index) })
+    const visitor = page.Clone()
+    artists.OnItemActivated(fn(index u32) void capture($visitor) { visitor.openAt(true, index) })
+    page
+}

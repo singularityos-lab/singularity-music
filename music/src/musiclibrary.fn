@@ -1,0 +1,327 @@
+package music
+
+import keyfile
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.media as media
+import sinty.values as values
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// A song found in the music folder.
+struct LibraryTrack implements col.Cloner<LibraryTrack> {
+    Path String
+    Mtime i64
+    Title String
+    Artist String
+    Album String
+    Number i32
+    Cover String
+
+    fn Clone(self) LibraryTrack {
+        LibraryTrack {
+            Path = text.Copy(self.Path) Mtime = self.Mtime Title = text.Copy(self.Title) Artist = text.Copy(self.Artist)
+            Album = text.Copy(self.Album) Number = self.Number Cover = text.Copy(self.Cover)
+        }
+    }
+
+    fn Uri(self) String { gio.FilenameToUri(self.Path) }
+
+    /// Tells albums with the same name apart by artist.
+    fn AlbumKey(self) String { self.Artist + texts.FromCode(31) + self.Album }
+}
+
+fn newLibraryTrack(path String) LibraryTrack {
+    LibraryTrack { Path = text.Copy(path) Mtime = 0 Title = "" Artist = "" Album = "" Number = 0 Cover = "" }
+}
+
+struct libraryState {
+    tracks col.Map<LibraryTrack>
+    folder String
+    lastScan i64
+    scanning bool
+}
+
+/// The songs of the music folder, kept between runs. Every handle reaches the same library.
+struct MusicLibrary implements cells.Handle<MusicLibrary> {
+    state cells.Cell<libraryState>
+    Changed cells.Signal0
+
+    fn Clone(self) MusicLibrary { MusicLibrary { state = self.state.Clone() Changed = self.Changed.Clone() } }
+
+    fn Same(self, other MusicLibrary) bool { self.state.Same(other.state) }
+
+    fn Size(self) i32 { cells.Read<libraryState, i32>(self.state, fn(state libraryState) i32 { state.tracks.Len() }) }
+
+    fn All(self) col.Vec<LibraryTrack> {
+        cells.Read<libraryState, col.Vec<LibraryTrack>>(self.state, fn(state libraryState) col.Vec<LibraryTrack> {
+            var tracks = col.NewVec<LibraryTrack>()
+            state.tracks.Each(fn(path String, track LibraryTrack) void capture(&tracks) {
+                discard path
+                tracks.Push(track.Clone())
+            })
+            tracks
+        })
+    }
+
+    fn Folder(self) String { cells.Read<libraryState, String>(self.state, fn(state libraryState) String { text.Copy(state.folder) }) }
+
+    /// Looks for songs in another folder, the music folder of the user when it is empty.
+    fn SetFolder(self, folder String) void {
+        self.state.Edit(fn(&state libraryState) void capture(folder) { state.folder = text.Copy(folder) })
+    }
+
+    fn RootFolder(self) String {
+        const chosen = texts.Trim(self.Folder())
+        if chosen != "" return chosen
+        const home = gio.HomeDirectory()
+        const special = cells.OrEmpty(gio.GetUserSpecialDir(.Music))
+        if special == "" || special == home return home + "/Music"
+        special
+    }
+
+    /// Makes the next refresh look at the folder again.
+    fn Invalidate(self) void { self.state.Edit(fn(&state libraryState) void { state.lastScan = 0 }) }
+
+    fn scanning(self) bool { cells.Read<libraryState, bool>(self.state, fn(state libraryState) bool { state.scanning }) }
+
+    /// Refreshes and waits for a look at the folder that is already going on.
+    fn Settle(self, $done fn() void) void {
+        const library = self.Clone()
+        const after = sinty.NewAction($done)
+        self.Refresh(fn() void capture($library, $after) { waitScan(library, after) })
+    }
+
+    /// Looks at the folder, unless it does already or did within the last minute.
+    fn Refresh(self, $done fn() void) void {
+        const now = gio.GetMonotonicTime()
+        const skip = cells.Change<libraryState, bool>(self.state, fn(&state libraryState) bool capture(now) {
+            if state.scanning || (state.lastScan != 0 && now - state.lastScan < 60000000) return true
+            state.scanning = true
+            false
+        })
+        if skip {
+            done()
+            return
+        }
+        const root = self.RootFolder()
+        const known = cells.Read<libraryState, col.Map<LibraryTrack>>(self.state, fn(state libraryState) col.Map<LibraryTrack> {
+            col.CloneMap(state.tracks)
+        })
+        const library = self.Clone()
+        discard sinty.RunWithResult<col.Map<LibraryTrack>>(
+            fn() col.Map<LibraryTrack> capture($root, $known) {
+                const background = sinty.EnterBackgroundWork()
+                const found = scanFolder(root, known)
+                background.Finish()
+                found
+            },
+            fn(found col.Map<LibraryTrack>) void capture($library, $done) {
+                library.adopt(found)
+                done()
+            }
+        )
+    }
+
+    fn adopt(self, found col.Map<LibraryTrack>) void {
+        const now = gio.GetMonotonicTime()
+        const differs = cells.Change<libraryState, bool>(self.state, fn(&state libraryState) bool capture(found, now) {
+            const other = differsFrom(state.tracks, found)
+            state.tracks = col.CloneMap(found)
+            state.lastScan = now
+            state.scanning = false
+            other
+        })
+        saveLibrary(found)
+        if differs { self.Changed.Emit() }
+    }
+}
+
+fn waitScan(library MusicLibrary, after sinty.Action) void {
+    if !library.scanning() {
+        after.Call()
+        return
+    }
+    const next = library.Clone()
+    const then = after.Clone()
+    discard sit.AddTimeout(sit.PriorityDefault(), 100, fn() bool capture($next, $then) {
+        waitScan(next, then)
+        false
+    })
+}
+
+fn differsFrom(old col.Map<LibraryTrack>, found col.Map<LibraryTrack>) bool {
+    if old.Len() != found.Len() return true
+    var differs = false
+    found.Each(fn(path String, track LibraryTrack) void capture(&differs, old) {
+        var same = false
+        discard old.Visit(path, fn(before LibraryTrack) void capture(&same, track) { same = before.Mtime == track.Mtime })
+        if !same { differs = true }
+    })
+    differs
+}
+
+fn cacheFolder() String { gio.BuildFilename(gio.XdgUserCacheDir(), "singularity-music") }
+
+fn cacheFile() String { gio.BuildFilename(cacheFolder(), "library.ini") }
+
+fn readKept(file keyfile.KeyFile, group String) Option<LibraryTrack> {
+    const mtime = file.Int64(group, "mtime") else { return .None }
+    const title = file.String(group, "title") else { return .None }
+    const artist = file.String(group, "artist") else { return .None }
+    const album = file.String(group, "album") else { return .None }
+    const number = file.Integer(group, "number") else { return .None }
+    const cover = file.String(group, "cover") else { return .None }
+    .Some(LibraryTrack { Path = text.Copy(group) Mtime = mtime Title = title Artist = artist Album = album Number = number Cover = cover })
+}
+
+fn loadLibrary() col.Map<LibraryTrack> {
+    var tracks = col.NewMap<LibraryTrack>()
+    const file = keyfile.Open(cacheFile(), keyfile.NoFlags()) else { return tracks }
+    const groups = file.Groups()
+    var at = 0
+    while at < groups.Len() {
+        match readKept(file, groups.At(at)) {
+            Some(track): { tracks.Set(groups.At(at), track.Clone()) }
+            None: {}
+        }
+        at += 1
+    }
+    tracks
+}
+
+fn saveLibrary(tracks col.Map<LibraryTrack>) void {
+    var file = keyfile.New()
+    tracks.Each(fn(path String, track LibraryTrack) void capture(&file) {
+        file.SetInt64(path, "mtime", track.Mtime)
+        file.SetString(path, "title", track.Title)
+        file.SetString(path, "artist", track.Artist)
+        file.SetString(path, "album", track.Album)
+        file.SetInteger(path, "number", track.Number)
+        file.SetString(path, "cover", track.Cover)
+    })
+    discard gio.MkdirWithParents(cacheFolder(), 448)
+    gio.FileSetContents(cacheFile(), text.Encode(file.Text())) else problem {
+        gio.Warning("singularity-music", "music library: " + problem.Message)
+        return
+    }
+}
+
+/// Lists the songs below a folder, reading only the files that changed.
+fn scanFolder(root String, known col.Map<LibraryTrack>) col.Map<LibraryTrack> {
+    var result = col.NewMap<LibraryTrack>()
+    var folders = texts.NewList()
+    folders.Append(text.Copy(root))
+    var at = 0
+    var budget = 5000
+    while at < folders.Len() && budget > 0 {
+        const folder = text.Copy(folders.At(at))
+        at += 1
+        const names = values.ListDirectory(folder) else { continue }
+        var item = 0
+        while item < names.Size() && budget > 0 {
+            const name = names.At(item)
+            item += 1
+            if text.StartsWith(name, ".") || text.EndsWith(name, "~") { continue }
+            const path = gio.BuildFilename(folder, name)
+            if gio.FileTest(path, gio.FileTestIsDir()) {
+                folders.Append(path)
+                continue
+            }
+            if !isSong(path) { continue }
+            budget -= 1
+            const mtime = changedAt(path)
+            match keptTrack(known, path, mtime) {
+                Some(track): { result.Set(path, track.Clone()) }
+                None: { result.Set(path, readTrack(path, folder, name, mtime)) }
+            }
+        }
+    }
+    result
+}
+
+fn isSong(path String) bool {
+    const info = gio.FileQueryContentInfo(path) else { return false }
+    text.StartsWith(info.Content, "audio/") || gio.ContentTypeIsA(info.Content, "audio/mpeg")
+}
+
+fn changedAt(path String) i64 {
+    const stamp = sinty.ReadFileStamp(path) else { return 0 }
+    stamp.Seconds
+}
+
+fn keptTrack(known col.Map<LibraryTrack>, path String, mtime i64) Option<LibraryTrack> {
+    const track = col.Get(known, path) else { return .None }
+    if track.Mtime != mtime return .None
+    .Some(track)
+}
+
+fn tagText(tags media.TagList, name String, fallback String) String {
+    const value = tags.Text(name) else { return text.Copy(fallback) }
+    const plain = texts.Trim(value)
+    if plain == "" return text.Copy(fallback)
+    plain
+}
+
+fn readTrack(path String, folder String, name String, mtime i64) LibraryTrack {
+    var track = newLibraryTrack(path)
+    track.Mtime = mtime
+    const dot = cells.LastIndexOf(name, ".")
+    track.Title = if dot > 0 { cells.Substring(name, 0, dot) } else { text.Copy(name) }
+    track.Album = lastPart(folder)
+    var picture Option<media.Sample> = .None
+    match media.DiscoverMedia(gio.FilenameToUri(path), 3 * media.MediaSecond()) {
+        Ok(info): {
+            match info.Tags() {
+                Some(tags): {
+                    track.Title = tagText(tags, "title", track.Title)
+                    track.Artist = tagText(tags, "artist", track.Artist)
+                    track.Album = tagText(tags, "album", track.Album)
+                    track.Number = sinty.ParseInt(tagText(tags, "track-number", "0"))
+                    picture = tags.Sample("image", 0)
+                    if picture.IsNone() { picture = tags.Sample("preview-image", 0) }
+                }
+                None: {}
+            }
+        }
+        Err(_): {}
+    }
+    track.Cover = findCover(folder, track.AlbumKey(), picture)
+    track
+}
+
+fn coverNames() [7]String { ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg"] }
+
+/// The picture inside the song, kept in the cache, or the one beside it.
+fn findCover(folder String, albumKey String, picture Option<media.Sample>) String {
+    const kept = keepPicture(folder, albumKey, picture)
+    if kept != "" return kept
+    for name in coverNames() {
+        const path = gio.BuildFilename(folder, name)
+        if gio.FileTest(path, gio.FileTestExists()) return path
+    }
+    ""
+}
+
+fn keepPicture(folder String, albumKey String, picture Option<media.Sample>) String {
+    const sample = picture else { return "" }
+    const covers = gio.BuildFilename(cacheFolder(), "covers")
+    const path = gio.BuildFilename(covers, gio.ComputeChecksumForString(.Md5, albumKey + "\n" + folder))
+    if gio.FileTest(path, gio.FileTestExists()) return path
+    const data = sample.Data()
+    if data.Len() == 0 return ""
+    discard gio.MkdirWithParents(covers, 448)
+    gio.FileSetContents(path, data) else { return "" }
+    path
+}
+
+/// Opens the library as the last run left it.
+fn OpenMusicLibrary() MusicLibrary {
+    MusicLibrary {
+        state = cells.NewCell<libraryState>(libraryState { tracks = loadLibrary() folder = "" lastScan = 0 scanning = false })
+        Changed = cells.NewSignal0()
+    }
+}

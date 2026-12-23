@@ -1,0 +1,920 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.mediasources as mediasources
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.format
+import std.text
+import texts
+
+/// A place in the library: a container of a source or the results of a search.
+struct BrowseLevel implements col.Cloner<BrowseLevel> {
+    Source mediasources.MediaSource
+    /// The container on show, empty for the first page of the source.
+    Node String
+    Title String
+    /// The words looked for, empty when browsing.
+    Query String
+    Items col.Vec<mediasources.MediaItem>
+    NextToken String
+    Total i32
+    Scroll f64
+
+    fn Clone(self) BrowseLevel {
+        BrowseLevel {
+            Source = self.Source.Clone() Node = text.Copy(self.Node) Title = text.Copy(self.Title) Query = text.Copy(self.Query)
+            Items = col.CloneVec(self.Items) NextToken = text.Copy(self.NextToken) Total = self.Total Scroll = self.Scroll
+        }
+    }
+}
+
+fn NewBrowseLevel(source mediasources.MediaSource, node String, title String, query String) BrowseLevel {
+    BrowseLevel {
+        Source = source.Clone() Node = text.Copy(node) Title = text.Copy(title) Query = text.Copy(query)
+        Items = col.NewVec<mediasources.MediaItem>() NextToken = "" Total = -1 Scroll = 0.0
+    }
+}
+
+/// Songs for the queue, after the current one or at the end.
+struct EnqueueRequest {
+    Items col.Vec<mediasources.MediaItem>
+    Next bool
+}
+
+struct browseState {
+    levels col.Vec<BrowseLevel>
+    list Option<sit.ListBox>
+    grid Option<sit.FlowBox>
+    stop Option<concurrent.CancellationSource>
+    generation u32
+    loadingMore bool
+    statusUri String
+    linkUri String
+    trailing bool
+}
+
+/// Shows the containers and the songs of a source, one level inside the other.
+struct BrowsePage {
+    Root sit.Box
+    header sit.Box
+    back sit.Button
+    title sit.Label
+    count sit.Label
+    actions sit.Box
+    playAll sit.Button
+    shuffleAll sit.Button
+    external sit.Button
+    stack sit.Stack
+    scroll sit.ScrolledWindow
+    content sit.Box
+    status sinty.StatusPage
+    statusAction sit.Button
+    state cells.Cell<browseState>
+    PlayItems cells.Signal<PlayRequest>
+    EnqueueItems cells.Signal<EnqueueRequest>
+    OpenUri cells.Signal<String>
+    QueueRemote cells.Signal<mediasources.MediaItem>
+    LevelChanged cells.Signal0
+
+    fn Clone(self) BrowsePage {
+        BrowsePage {
+            Root = self.Root header = self.header back = self.back title = self.title count = self.count actions = self.actions
+            playAll = self.playAll shuffleAll = self.shuffleAll external = self.external stack = self.stack scroll = self.scroll
+            content = self.content status = self.status statusAction = self.statusAction state = self.state.Clone()
+            PlayItems = self.PlayItems.Clone() EnqueueItems = self.EnqueueItems.Clone() OpenUri = self.OpenUri.Clone()
+            QueueRemote = self.QueueRemote.Clone() LevelChanged = self.LevelChanged.Clone()
+        }
+    }
+
+    /// Leaves room at the start of the header for the button that shows the sidebar.
+    fn WatchWindow(self, window sinty.AppWindow) void {
+        const header = self.header
+        window.OnSidebarToggleShown(fn() void capture(header, window) { insetHeader(header, window) })
+        insetHeader(header, window)
+    }
+
+    fn depth(self) i32 { cells.Read<browseState, i32>(self.state, fn(state browseState) i32 { state.levels.Len() }) }
+
+    /// The level on show.
+    fn Current(self) Option<BrowseLevel> {
+        cells.Read<browseState, Option<BrowseLevel>>(self.state, fn(state browseState) Option<BrowseLevel> {
+            if state.levels.Len() == 0 return .None
+            .Some(col.At(state.levels, state.levels.Len() - 1))
+        })
+    }
+
+    fn CanGoBack(self) bool { self.depth() > 1 }
+
+    fn Levels(self) col.Vec<BrowseLevel> {
+        cells.Read<browseState, col.Vec<BrowseLevel>>(self.state, fn(state browseState) col.Vec<BrowseLevel> { col.CloneVec(state.levels) })
+    }
+
+    fn RestoreLevels(self, levels col.Vec<BrowseLevel>) void {
+        if levels.Len() == 0 return
+        self.state.Edit(fn(&state browseState) void capture(levels) { state.levels = col.CloneVec(levels) })
+        self.Reload()
+    }
+
+    fn changeCurrent(self, change fn(&BrowseLevel) void) void {
+        self.state.Edit(fn(&state browseState) void capture(change) {
+            const last = state.levels.Len() - 1
+            if last < 0 return
+            discard state.levels.Edit(last, fn(&level BrowseLevel) void capture(change) { change(&level) })
+        })
+    }
+
+    fn clearLevels(self) void { self.state.Edit(fn(&state browseState) void { state.levels.Clear() }) }
+
+    fn addLevel(self, level BrowseLevel) void {
+        self.state.Edit(fn(&state browseState) void capture(level) { state.levels.Push(level.Clone()) })
+    }
+
+    fn OpenRoot(self, source mediasources.MediaSource, node String, title String) void {
+        self.clearLevels()
+        self.push(NewBrowseLevel(source, node, title, ""))
+    }
+
+    fn OpenInside(self, source mediasources.MediaSource, node String, title String, item mediasources.MediaItem) void {
+        self.clearLevels()
+        self.addLevel(NewBrowseLevel(source, node, title, ""))
+        self.push(NewBrowseLevel(source, item.Id, item.Title, ""))
+        self.LevelChanged.Emit()
+    }
+
+    fn OpenSearch(self, source mediasources.MediaSource, query String) void {
+        self.state.Edit(fn(&state browseState) void {
+            if state.levels.Len() == 0 return
+            const first = col.At(state.levels, 0)
+            state.levels.Clear()
+            if first.Query == "" { state.levels.Push(first.Clone()) }
+        })
+        self.push(NewBrowseLevel(source, "", i18n.Fill1(tr("Results for “%s”"), query), query))
+    }
+
+    fn CloseSearch(self) void {
+        const level = self.Current() else { return }
+        if level.Query != "" { self.GoBack() }
+    }
+
+    fn push(self, level BrowseLevel) void {
+        const place = self.scroll.GetVadjustment().GetValue()
+        self.changeCurrent(fn(&older BrowseLevel) void capture(place) { older.Scroll = place })
+        self.addLevel(level)
+        self.Reload()
+    }
+
+    fn GoBack(self) void {
+        if !self.CanGoBack() return
+        self.state.Edit(fn(&state browseState) void { discard state.levels.Pop() })
+        const level = self.Current() else { return }
+        if level.Items.Len() > 0 {
+            self.render(level)
+            const adjustment = self.scroll.GetVadjustment()
+            const place = level.Scroll
+            discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture(adjustment, place) {
+                adjustment.SetValue(place)
+                false
+            })
+            self.updateHeader()
+        } else {
+            self.Reload()
+        }
+        self.LevelChanged.Emit()
+    }
+
+    fn Reload(self) void {
+        if self.depth() == 0 return
+        self.changeCurrent(fn(&level BrowseLevel) void {
+            level.Items.Clear()
+            level.NextToken = ""
+            level.Total = -1
+        })
+        const source = concurrent.NewCancellationSource()
+        var fresh Option<concurrent.CancellationSource> = .Some($source)
+        const older = cells.Change<browseState, Option<concurrent.CancellationSource>>(self.state,
+            fn(&state browseState) Option<concurrent.CancellationSource> capture(&fresh) {
+                state.generation += 1
+                state.loadingMore = false
+                const kept = replace fresh with .None
+                replace state.stop with $kept
+            })
+        match older {
+            Some(running): { running.Cancel() }
+            None: {}
+        }
+        self.updateHeader()
+        self.stack.SetVisibleChildName("loading")
+        self.fetch("")
+        self.LevelChanged.Emit()
+    }
+
+    fn RefreshIfShowing(self, sourceId String) void {
+        const level = self.Current() else { return }
+        if level.Source.Id() == sourceId { self.Reload() }
+    }
+
+    fn token(self) concurrent.Cancellation {
+        const kept = cells.Read<browseState, Option<concurrent.Cancellation>>(self.state,
+            fn(state browseState) Option<concurrent.Cancellation> {
+                cells.Peek<concurrent.CancellationSource, Option<concurrent.Cancellation>>(state.stop, .None,
+                    fn(source concurrent.CancellationSource) Option<concurrent.Cancellation> { .Some(source.Token()) })
+            })
+        match kept {
+            Some(stop): stop
+            None: freshToken()
+        }
+    }
+
+    fn generation(self) u32 { cells.Read<browseState, u32>(self.state, fn(state browseState) u32 { state.generation }) }
+
+    fn fetch(self, token String) void {
+        const level = self.Current() else { return }
+        const generation = self.generation()
+        const first = token == ""
+        const page = self.Clone()
+        const answer = sinty.NewCallback<Result<mediasources.MediaPage, mediasources.MediaProblem>>(
+            fn(found Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($page, generation, first) {
+                page.receive(found, generation, first)
+            })
+        if level.Query != "" {
+            if !level.Source.CanSearch() {
+                answer.Call(.Err(mediasources.NewProblem(.Unsupported, tr("This source cannot search"))))
+                return
+            }
+            level.Source.Search(level.Query, mediasources.KindAudio(), token, self.token(),
+                fn(found Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($answer) { answer.Call(found) })
+            return
+        }
+        if !level.Source.CanBrowse() {
+            answer.Call(.Err(mediasources.NewProblem(.Unsupported, tr("This source has no browsable library"))))
+            return
+        }
+        level.Source.Browse(level.Node, token, self.token(),
+            fn(found Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($answer) { answer.Call(found) })
+    }
+
+    fn receive(self, found Result<mediasources.MediaPage, mediasources.MediaProblem>, generation u32, first bool) void {
+        if generation != self.generation() return
+        if !first { self.state.Edit(fn(&state browseState) void { state.loadingMore = false }) }
+        match found {
+            Ok(page): { self.showPage(page, first) }
+            Err(problem): { if first { self.showProblem(problem) } }
+        }
+    }
+
+    fn showPage(self, page mediasources.MediaPage, first bool) void {
+        const before = cells.Peek<BrowseLevel, i32>(self.Current(), 0, fn(level BrowseLevel) i32 { level.Items.Len() })
+        self.changeCurrent(fn(&level BrowseLevel) void capture(page, first) {
+            if first && page.Title != "" && level.Query == "" && level.Node != "" { level.Title = text.Copy(page.Title) }
+            page.Items.Each(fn(_at i32, item mediasources.MediaItem) void capture(&level) { level.Items.Push(item.Clone()) })
+            level.NextToken = text.Copy(page.NextToken)
+            level.Total = page.Total
+        })
+        const level = self.Current() else { return }
+        if first && page.Items.Len() == 0 {
+            self.showEmpty(level, page)
+            self.updateHeader()
+            return
+        }
+        if first {
+            self.render(level)
+        } else {
+            self.appendItems(page.Items, before)
+        }
+        self.updateHeader()
+    }
+
+    fn showEmpty(self, level BrowseLevel, page mediasources.MediaPage) void {
+        if page.ActionUri != "" && page.ActionLabel != "" {
+            self.showWelcome(colorIcon(level.Source.IconName()), level.Title, page.Notice, page.ActionLabel, page.ActionUri)
+            return
+        }
+        if level.Query != "" {
+            self.showStatus("edit-find", tr("No Results"), tr("Try other words."), "", "")
+            return
+        }
+        self.showStatus(colorIcon(level.Source.IconName()), tr("Nothing Here"), page.Notice, "", "")
+    }
+
+    fn showProblem(self, problem mediasources.MediaProblem) void {
+        match problem.Kind {
+            Cancelled: {}
+            NeedsAccount: { self.askSignIn(problem.Message) }
+            AuthFailed: { self.askSignIn(problem.Message) }
+            NotConfigured: {
+                self.showWelcome("applications-engineering", tr("Setup Needed"), problem.Message, tr("Settings"), "settings:app")
+            }
+            RateLimited: { self.showStatus("network-error", tr("Too Many Requests"), problem.Message, tr("Try Again"), "retry") }
+            _: { self.showStatus("network-error", tr("Could Not Load"), problem.Message, tr("Try Again"), "retry") }
+        }
+    }
+
+    fn askSignIn(self, message String) void {
+        self.showWelcome("dialog-password", tr("Sign-In Needed"), message, tr("Online Accounts"), "settings:accounts")
+    }
+
+    fn showWelcome(self, icon String, title String, message String, label String, uri String) void {
+        match self.stack.GetChildByName("welcome") {
+            Some(old): { self.stack.Remove(old) }
+            None: {}
+        }
+        const welcome = sinty.NewWelcomePage(icon, title, message)
+        welcome.SetSection(true)
+        welcome.SetEmbedded(true)
+        welcome.SetCompact(true)
+        const page = self.Clone()
+        const address = text.Copy(uri)
+        welcome.AddAction(actionIcon(uri), label, actionText(uri), fn() void capture($page, $address) { page.follow(address) })
+        discard self.stack.AddNamed(welcome.Root, "welcome")
+        self.stack.SetVisibleChildName("welcome")
+    }
+
+    fn follow(self, uri String) void {
+        if uri == "retry" {
+            self.Reload()
+            return
+        }
+        if uri != "" { self.OpenUri.Emit(uri) }
+    }
+
+    fn showStatus(self, icon String, title String, description String, label String, uri String) void {
+        self.status.SetIconName(icon)
+        self.status.SetTitle(title)
+        self.status.SetDescription(description)
+        self.state.Edit(fn(&state browseState) void capture(uri) { state.statusUri = text.Copy(uri) })
+        self.statusAction.SetLabel(label)
+        self.statusAction.SetVisible(label != "")
+        self.stack.SetVisibleChildName("status")
+    }
+
+    fn loadMore(self) void {
+        const level = self.Current() else { return }
+        if level.NextToken == "" return
+        const busy = cells.Change<browseState, bool>(self.state, fn(&state browseState) bool {
+            if state.loadingMore return true
+            state.loadingMore = true
+            false
+        })
+        if !busy { self.fetch(level.NextToken) }
+    }
+
+    fn render(self, level BrowseLevel) void {
+        clearBox(self.content)
+        const page = self.Clone()
+        if useGrid(level.Items) {
+            const grid = sit.NewFlowBox()
+            grid.SetSelectionMode(.None)
+            grid.SetHomogeneous(true)
+            grid.SetMinChildrenPerLine(2)
+            grid.SetMaxChildrenPerLine(8)
+            grid.SetColumnSpacing(12)
+            grid.SetRowSpacing(12)
+            grid.SetActivateOnSingleClick(true)
+            discard grid.OnChildActivated(fn(child sit.FlowBoxChild) void capture($page) { page.activateAt(child.GetIndex()) })
+            grid.AddCssClass("music-grid")
+            self.content.Append(grid)
+            self.state.Edit(fn(&state browseState) void capture(grid) {
+                state.grid = .Some(grid)
+                state.list = .None
+            })
+        } else {
+            const list = sit.NewListBox()
+            list.SetSelectionMode(.None)
+            list.AddCssClass("boxed-list")
+            discard list.OnRowActivated(fn(row sit.ListBoxRow) void capture($page) { page.activateAt(row.GetIndex()) })
+            self.content.Append(list)
+            self.state.Edit(fn(&state browseState) void capture(list) {
+                state.list = .Some(list)
+                state.grid = .None
+            })
+        }
+        self.appendItems(level.Items, 0)
+        self.stack.SetVisibleChildName("items")
+        self.scroll.GetVadjustment().SetValue(0.0)
+    }
+
+    fn appendItems(self, items col.Vec<mediasources.MediaItem>, first i32) void {
+        const grid = cells.Read<browseState, Option<sit.FlowBox>>(self.state, fn(state browseState) Option<sit.FlowBox> { state.grid })
+        const list = cells.Read<browseState, Option<sit.ListBox>>(self.state, fn(state browseState) Option<sit.ListBox> { state.list })
+        items.Each(fn(at i32, item mediasources.MediaItem) void capture(grid, list, first, self) {
+            match grid {
+                Some(tiles): { tiles.Append(self.tile(item, first + at)) }
+                None: {}
+            }
+            match list {
+                Some(rows): { rows.Append(self.row(item, first + at)) }
+                None: {}
+            }
+        })
+    }
+
+    fn tile(self, item mediasources.MediaItem, at i32) sit.FlowBoxChild {
+        const child = sit.NewFlowBoxChild()
+        sinty.FocusSetKey(child, .Some(item.Key()))
+        child.AddCssClass("music-tile")
+        const box = sit.NewBox(.Vertical, 4)
+        box.SetMarginTop(8)
+        box.SetMarginBottom(8)
+        box.SetMarginStart(8)
+        box.SetMarginEnd(8)
+        box.SetHalign(.Center)
+        box.SetSizeRequest(148, -1)
+        box.Append(coverOf(item, 148))
+        const title = sit.NewLabel(item.Title)
+        title.SetEllipsize(.End)
+        title.SetMaxWidthChars(18)
+        title.SetXalign(0.0)
+        title.SetMarginTop(4)
+        title.AddCssClass("heading")
+        box.Append(title)
+        const detail = sit.NewLabel(item.Subtitle)
+        detail.SetEllipsize(.End)
+        detail.SetMaxWidthChars(18)
+        detail.SetXalign(0.0)
+        detail.AddCssClass("dim-label")
+        detail.AddCssClass("caption")
+        box.Append(detail)
+        child.SetChild(box)
+        child.SetTooltipText(if item.Subtitle != "" { item.Title + "\n" + item.Subtitle } else { text.Copy(item.Title) })
+        self.attachMenu(child, item, at)
+        child
+    }
+
+    fn row(self, item mediasources.MediaItem, at i32) sit.ListBoxRow {
+        const row = sit.NewListBoxRow()
+        sinty.FocusSetKey(row, .Some(item.Key()))
+        row.SetActivatable(item.Browsable || item.Playable)
+        const box = sit.NewBox(.Horizontal, 12)
+        box.SetMarginStart(12)
+        box.SetMarginEnd(12)
+        box.SetMarginTop(6)
+        box.SetMarginBottom(6)
+        const plain = mediasources.ItemKindId(item.Kind) == "folder" || item.GetExtra("icon").IsSome()
+        if plain && item.ImageUrl == "" {
+            const icon = sit.NewImageFromIconName(iconFor(item))
+            icon.SetPixelSize(32)
+            box.Append(icon)
+        } else {
+            box.Append(coverOf(item, 40))
+        }
+        const labels = sit.NewBox(.Vertical, 2)
+        labels.SetHexpand(true)
+        labels.SetValign(.Center)
+        const title = sit.NewLabel(item.Title)
+        title.SetXalign(0.0)
+        title.SetEllipsize(.End)
+        labels.Append(title)
+        const detail = rowDetail(item)
+        if detail != "" {
+            const label = sit.NewLabel(detail)
+            label.SetXalign(0.0)
+            label.SetEllipsize(.End)
+            label.AddCssClass("dim-label")
+            label.AddCssClass("caption")
+            labels.Append(label)
+        }
+        box.Append(labels)
+        if item.DurationMs > 0 {
+            const length = sit.NewLabel(item.DisplayDuration())
+            length.AddCssClass("dim-label")
+            length.AddCssClass("numeric")
+            box.Append(length)
+        }
+        if item.ExternalUrl != "" && item.Attribution != "" { box.Append(self.linkButton(item)) }
+        if item.Browsable {
+            const chevron = sit.NewImageFromIconName("go-next-symbolic")
+            chevron.AddCssClass("dim-label")
+            box.Append(chevron)
+        }
+        row.SetChild(box)
+        self.attachMenu(row, item, at)
+        row
+    }
+
+    fn linkButton(self, item mediasources.MediaItem) sit.Button {
+        const button = sit.NewButtonFromIconName("external-link-symbolic")
+        button.AddCssClass("flat")
+        button.SetValign(.Center)
+        button.SetTooltipText(if item.ExternalLabel != "" { text.Copy(item.ExternalLabel) } else { i18n.Fill1(tr("Open in %s"), item.Attribution) })
+        const opened = self.OpenUri.Clone()
+        const address = text.Copy(item.ExternalUrl)
+        discard button.OnClicked(fn() void capture($opened, $address) { opened.Emit(address) })
+        button
+    }
+
+    fn attachMenu(self, widget sit.Widget, item mediasources.MediaItem, at i32) void {
+        const click = sit.NewGestureClick()
+        click.SetButton(3)
+        const page = self.Clone()
+        const target = item.Clone()
+        const anchor = widget.AsWidget()
+        discard click.OnPressed(fn(_presses i32, x f64, y f64) void capture($page, $target, anchor, at) {
+            page.showMenu(anchor, target, at, sinty.TruncateToInt(x), sinty.TruncateToInt(y))
+        })
+        widget.AddController(click)
+    }
+
+    fn showMenu(self, anchor sit.WidgetRef, item mediasources.MediaItem, at i32, x i32, y i32) void {
+        const level = self.Current() else { return }
+        const menu = sinty.NewContextMenu(anchor)
+        menu.PointAt(x, y)
+        if item.Playable {
+            const page = self.Clone()
+            menu.AddItem(tr("Play"), "media-playback-start-symbolic", fn() void capture($page, at) { page.activateAt(at) })
+            if !level.Source.Has(mediasources.FeatureIsolated()) {
+                self.addQueueEntry(menu, tr("Play Next"), "go-next-symbolic", item, true)
+                self.addQueueEntry(menu, tr("Add to Queue"), "list-add-symbolic", item, false)
+            } else {
+                const remote = self.QueueRemote.Clone()
+                const queued = item.Clone()
+                menu.AddItem(i18n.Fill1(tr("Add to Queue on %s"), level.Source.Title()), "list-add-symbolic",
+                    fn() void capture($remote, $queued) { remote.Emit(queued) })
+            }
+        }
+        if item.Browsable {
+            const page = self.Clone()
+            menu.AddItem(tr("Open"), "go-next-symbolic", fn() void capture($page, at) { page.activateAt(at) })
+        }
+        if item.ExternalUrl != "" {
+            if item.Playable || item.Browsable { menu.AddSeparator() }
+            const opened = self.OpenUri.Clone()
+            const address = text.Copy(item.ExternalUrl)
+            menu.AddItem(if item.ExternalLabel != "" { text.Copy(item.ExternalLabel) } else { tr("Open in Browser") }, "external-link-symbolic",
+                fn() void capture($opened, $address) { opened.Emit(address) })
+        }
+        menu.Popup()
+    }
+
+    fn addQueueEntry(self, menu sinty.ContextMenu, label String, icon String, item mediasources.MediaItem, next bool) void {
+        const queue = self.EnqueueItems.Clone()
+        const queued = item.Clone()
+        menu.AddItem(label, icon, fn() void capture($queue, $queued, next) {
+            var items = col.NewVec<mediasources.MediaItem>()
+            items.Push(queued.Clone())
+            queue.Emit(EnqueueRequest { Items = items Next = next })
+        })
+    }
+
+    fn activateAt(self, at i32) void {
+        const level = self.Current() else { return }
+        const item = itemOf(level.Items, at) else { return }
+        if item.Browsable {
+            self.push(NewBrowseLevel(level.Source, item.Id, item.Title, ""))
+            self.LevelChanged.Emit()
+            return
+        }
+        if !item.Playable {
+            if item.ExternalUrl != "" { self.OpenUri.Emit(item.ExternalUrl) }
+            return
+        }
+        var start = 0
+        const songs = playable(level.Items)
+        level.Items.Each(fn(index i32, other mediasources.MediaItem) void capture(&start, at) { if index < at && other.Playable { start += 1 } })
+        self.PlayItems.Emit(PlayRequest { Items = songs Start = start Shuffle = false })
+    }
+
+    fn playLevel(self, shuffle bool) void {
+        const level = self.Current() else { return }
+        const songs = playable(level.Items)
+        if songs.Len() > 0 {
+            self.playAt(songs, shuffle)
+            return
+        }
+        if !level.Source.CanBrowse() return
+        var containers = texts.NewList()
+        level.Items.Each(fn(_at i32, item mediasources.MediaItem) void capture(&containers) {
+            if item.Browsable { containers.Append(text.Copy(item.Id)) }
+        })
+        self.collect(collection {
+            source = level.Source.Clone() containers = containers at = 0 token = "" pages = 0 songs = col.NewVec<mediasources.MediaItem>()
+            shuffle = shuffle stop = self.token()
+        })
+    }
+
+    fn playAt(self, songs col.Vec<mediasources.MediaItem>, shuffle bool) void {
+        const start = if shuffle { gio.RandomIntRange(0, songs.Len()) } else { 0 }
+        self.PlayItems.Emit(PlayRequest { Items = col.CloneVec(songs) Start = start Shuffle = shuffle })
+    }
+
+    /// Reads the containers one page after the other, then plays the songs found.
+    fn collect(self, $work collection) void {
+        if work.at >= work.containers.Len() || (work.token == "" && work.songs.Len() > 2000) {
+            if work.songs.Len() > 0 { self.playAt(work.songs, work.shuffle) }
+            return
+        }
+        const page = self.Clone()
+        const source = work.source.Clone()
+        const node = text.Copy(work.containers.At(work.at))
+        const token = text.Copy(work.token)
+        const stop = work.stop
+        const kept = cells.NewCell<collection>($work)
+        source.Browse(node, token, stop, fn(found Result<mediasources.MediaPage, mediasources.MediaProblem>) void capture($page, $kept) {
+            page.collect(cells.Change<collection, collection>(kept, fn(&work collection) collection capture(found) {
+                work.receive(found)
+                work.copy()
+            }))
+        })
+    }
+
+    fn updateHeader(self) void {
+        self.back.SetVisible(self.CanGoBack())
+        self.external.SetVisible(false)
+        const level = self.Current() else {
+            self.title.SetLabel("")
+            self.count.SetLabel("")
+            self.playAll.SetVisible(false)
+            self.shuffleAll.SetVisible(false)
+            self.actions.SetVisible(false)
+            return
+        }
+        self.title.SetLabel(level.Title)
+        const size = level.Items.Len()
+        const total = if level.Total >= 0 { level.Total } else { size }
+        const songs = playable(level.Items).Len()
+        var containers = 0
+        level.Items.Each(fn(_at i32, item mediasources.MediaItem) void capture(&containers) { if item.Browsable { containers += 1 } })
+        const label = countLabel(total, songs == size)
+        self.count.SetLabel(label)
+        self.count.SetVisible(label != "")
+        const folders = cells.Peek<mediasources.MediaItem, bool>(itemOf(level.Items, 0), false,
+            fn(item mediasources.MediaItem) bool { mediasources.ItemKindId(item.Kind) == "folder" })
+        const canPlay = songs > 0 || (containers > 0 && level.Node != "" && !folders)
+        self.playAll.SetVisible(canPlay)
+        self.shuffleAll.SetVisible(canPlay)
+        const trailing = cells.Read<browseState, bool>(self.state, fn(state browseState) bool { state.trailing })
+        self.actions.SetVisible(canPlay || trailing)
+    }
+
+    /// Puts a widget at the end of the row of buttons.
+    fn SetTrailing(self, widget sit.Widget) void {
+        const spacer = sit.NewBox(.Horizontal, 0)
+        spacer.SetHexpand(true)
+        self.actions.Append(spacer)
+        self.actions.Append(widget)
+        self.state.Edit(fn(&state browseState) void { state.trailing = true })
+        self.actions.SetVisible(true)
+    }
+
+    /// Shows a button that opens an address, or hides it when the address is empty.
+    fn SetHeaderLink(self, uri String, label String) void {
+        self.external.SetVisible(uri != "")
+        if uri != "" { self.actions.SetVisible(true) }
+        self.external.SetLabel(label)
+        self.state.Edit(fn(&state browseState) void capture(uri) { state.linkUri = text.Copy(uri) })
+    }
+}
+
+/// The songs found so far while reading every container of a level.
+struct collection {
+    source mediasources.MediaSource
+    containers texts.List
+    at i32
+    token String
+    pages i32
+    songs col.Vec<mediasources.MediaItem>
+    shuffle bool
+    stop concurrent.Cancellation
+
+    fn receive(&self, found Result<mediasources.MediaPage, mediasources.MediaProblem>) void {
+        self.token = ""
+        self.pages += 1
+        match found {
+            Ok(page): {
+                page.Items.Each(fn(_at i32, item mediasources.MediaItem) void capture(&self) {
+                    if item.Playable { self.songs.Push(item.Clone()) }
+                })
+                self.token = text.Copy(page.NextToken)
+            }
+            Err(_): {}
+        }
+        if self.token == "" || self.pages >= 20 {
+            self.token = ""
+            self.pages = 0
+            self.at += 1
+        }
+    }
+
+    fn copy(self) collection {
+        collection {
+            source = self.source.Clone() containers = self.containers.Clone() at = self.at token = text.Copy(self.token) pages = self.pages
+            songs = col.CloneVec(self.songs) shuffle = self.shuffle stop = self.stop
+        }
+    }
+}
+
+fn insetHeader(header sit.Box, window sinty.AppWindow) void { header.SetMarginStart(if window.SidebarToggleShown() { 64 } else { 24 }) }
+
+fn countLabel(total i32, songs bool) String {
+    if total <= 0 return ""
+    if songs return i18n.Fill1(trN("%d song", "%d songs", total), format.I32(total))
+    i18n.Fill1(trN("%d item", "%d items", total), format.I32(total))
+}
+
+fn playable(items col.Vec<mediasources.MediaItem>) col.Vec<mediasources.MediaItem> {
+    var songs = col.NewVec<mediasources.MediaItem>()
+    items.Each(fn(_at i32, item mediasources.MediaItem) void capture(&songs) { if item.Playable { songs.Push(item.Clone()) } })
+    songs
+}
+
+/// The icon in colours of a symbolic one, when the theme has it.
+fn colorIcon(name String) String {
+    const base = if text.EndsWith(name, "-symbolic") { cells.Substring(name, 0, cells.Length(name) - 9) } else { text.Copy(name) }
+    const display = sit.DisplayGetDefault() else { return "folder-music" }
+    if sit.IconThemeGetForDisplay(display).HasIcon(base) return base
+    "folder-music"
+}
+
+fn actionIcon(uri String) String {
+    if uri == "settings:accounts" return "avatar-default"
+    if uri == "settings:app" return "applications-engineering"
+    if uri == "music:open-files" return "folder-open"
+    "web-browser"
+}
+
+fn actionText(uri String) String {
+    if uri == "settings:accounts" return tr("Add or fix the account in Settings")
+    if uri == "settings:app" return tr("Change the options of Music in Settings")
+    if uri == "music:open-files" return tr("Add audio files or entire folders to the queue")
+    tr("Opens in the browser")
+}
+
+/// Tells whether most of the items look better as tiles.
+fn useGrid(items col.Vec<mediasources.MediaItem>) bool {
+    var tiles = 0
+    items.Each(fn(_at i32, item mediasources.MediaItem) void capture(&tiles) {
+        const kind = mediasources.ItemKindId(item.Kind)
+        if kind == "album" || kind == "playlist" || kind == "station" { tiles += 1 }
+    })
+    items.Len() > 0 && tiles * 2 > items.Len()
+}
+
+fn rowDetail(item mediasources.MediaItem) String {
+    if mediasources.ItemKindId(item.Kind) == "track" && item.Album != "" && item.Artist != "" return item.Artist + ", " + item.Album
+    text.Copy(item.Subtitle)
+}
+
+fn iconFor(item mediasources.MediaItem) String {
+    const chosen = item.Extra("icon")
+    if chosen != "" return chosen
+    match item.Kind {
+        Album: "singularity-music-album"
+        Artist: "singularity-music-artist"
+        Playlist: "singularity-music-playlist"
+        Folder: "folder-music"
+        Genre: "folder-music"
+        _: "audio-x-generic"
+    }
+}
+
+/// The picture of an item, with an icon until it is loaded.
+fn coverOf(item mediasources.MediaItem, size i32) sit.Stack {
+    const stack = sit.NewStack()
+    stack.AddCssClass("music-cover")
+    stack.SetOverflow(.Hidden)
+    stack.SetSizeRequest(size, size)
+    stack.SetHalign(.Center)
+    stack.SetValign(.Center)
+    const icon = sit.NewImageFromIconName(iconFor(item))
+    icon.SetPixelSize(if size >= 96 { 64 } else { 32 })
+    discard stack.AddNamed(icon, "icon")
+    const picture = sit.NewImage()
+    picture.SetPixelSize(size)
+    discard stack.AddNamed(picture, "art")
+    stack.SetVisibleChildName("icon")
+    if item.ImageUrl == "" return stack
+    LoadArtwork(item.ImageUrl, fn(loaded Option<sit.Texture>) void capture(picture, stack) {
+        match loaded {
+            Some(texture): {
+                picture.SetFromPaintable(texture)
+                stack.SetVisibleChildName("art")
+            }
+            None: {}
+        }
+    })
+    stack
+}
+
+fn labelledButton(icon String, label String) sit.Button {
+    const button = sit.NewButton()
+    const box = sit.NewBox(.Horizontal, 6)
+    box.Append(sit.NewImageFromIconName(icon))
+    box.Append(sit.NewLabel(label))
+    button.SetChild(box)
+    button
+}
+
+fn NewBrowsePage() BrowsePage {
+    const root = sit.NewBox(.Vertical, 0)
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    root.AddCssClass("music-browse")
+    const header = sit.NewBox(.Horizontal, 8)
+    header.AddCssClass("music-browse-header")
+    header.SetMarginStart(24)
+    header.SetMarginEnd(160)
+    header.SetMarginTop(18)
+    header.SetMarginBottom(6)
+    const back = sit.NewButtonFromIconName("go-previous-symbolic")
+    back.AddCssClass("flat")
+    back.SetTooltipText(tr("Back"))
+    back.SetValign(.Center)
+    header.Append(back)
+    const titles = sit.NewBox(.Vertical, 2)
+    titles.SetHexpand(true)
+    titles.SetValign(.Center)
+    const title = sit.NewLabel("")
+    title.AddCssClass("title-2")
+    title.SetXalign(0.0)
+    title.SetEllipsize(.End)
+    const count = sit.NewLabel("")
+    count.AddCssClass("dim-label")
+    count.SetXalign(0.0)
+    titles.Append(title)
+    titles.Append(count)
+    header.Append(titles)
+    root.Append(header)
+    const actions = sit.NewBox(.Horizontal, 8)
+    actions.SetMarginStart(24)
+    actions.SetMarginEnd(24)
+    actions.SetMarginBottom(12)
+    const playAll = labelledButton("media-playback-start-symbolic", tr("Play"))
+    playAll.AddCssClass("suggested-action")
+    playAll.AddCssClass("pill")
+    actions.Append(playAll)
+    const shuffleAll = labelledButton("media-playlist-shuffle-symbolic", tr("Shuffle"))
+    shuffleAll.AddCssClass("pill")
+    actions.Append(shuffleAll)
+    const external = sit.NewButtonWithLabel("")
+    external.SetValign(.Center)
+    external.AddCssClass("pill")
+    external.SetVisible(false)
+    actions.Append(external)
+    root.Append(actions)
+
+    const stack = sit.NewStack()
+    stack.SetVexpand(true)
+    stack.SetTransitionType(.Crossfade)
+    stack.SetTransitionDuration(150)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetVexpand(true)
+    const content = sit.NewBox(.Vertical, 0)
+    content.SetMarginStart(24)
+    content.SetMarginEnd(24)
+    content.SetMarginBottom(24)
+    scroll.SetChild(content)
+    discard stack.AddNamed(scroll, "items")
+    const spinner = sit.NewSpinner()
+    spinner.SetSpinning(true)
+    spinner.SetSizeRequest(32, 32)
+    spinner.SetHalign(.Center)
+    spinner.SetValign(.Center)
+    discard stack.AddNamed(spinner, "loading")
+    const status = sinty.NewStatusPage("", "", "")
+    status.Root.SetVexpand(true)
+    const statusAction = sit.NewButtonWithLabel("")
+    statusAction.AddCssClass("pill")
+    statusAction.SetHalign(.Center)
+    status.SetChild(statusAction)
+    discard stack.AddNamed(status.Root, "status")
+    root.Append(stack)
+
+    const page = BrowsePage {
+        Root = root header = header back = back title = title count = count actions = actions playAll = playAll shuffleAll = shuffleAll
+        external = external stack = stack scroll = scroll content = content status = status statusAction = statusAction
+        state = cells.NewCell<browseState>(browseState {
+            levels = col.NewVec<BrowseLevel>() list = .None grid = .None stop = .None generation = 0 loadingMore = false statusUri = ""
+            linkUri = "" trailing = false
+        })
+        PlayItems = cells.NewSignal<PlayRequest>() EnqueueItems = cells.NewSignal<EnqueueRequest>() OpenUri = cells.NewSignal<String>()
+        QueueRemote = cells.NewSignal<mediasources.MediaItem>() LevelChanged = cells.NewSignal0()
+    }
+    const older = page.Clone()
+    discard back.OnClicked(fn() void capture($older) { older.GoBack() })
+    const player = page.Clone()
+    discard playAll.OnClicked(fn() void capture($player) { player.playLevel(false) })
+    const shuffler = page.Clone()
+    discard shuffleAll.OnClicked(fn() void capture($shuffler) { shuffler.playLevel(true) })
+    const linked = page.Clone()
+    discard external.OnClicked(fn() void capture($linked) {
+        linked.follow(cells.Read<browseState, String>(linked.state, fn(state browseState) String { text.Copy(state.linkUri) }))
+    })
+    const pressed = page.Clone()
+    discard statusAction.OnClicked(fn() void capture($pressed) {
+        pressed.follow(cells.Read<browseState, String>(pressed.state, fn(state browseState) String { text.Copy(state.statusUri) }))
+    })
+    const reader = page.Clone()
+    discard scroll.OnEdgeReached(fn(edge sit.PositionType) void capture($reader) {
+        match edge {
+            Bottom: { reader.loadMore() }
+            _: {}
+        }
+    })
+    page.updateHeader()
+    page
+}

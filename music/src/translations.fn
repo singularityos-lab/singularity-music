@@ -1,0 +1,9 @@
+package music
+
+import sinty.i18n as i18n
+
+/// Translates a message of the app.
+fn tr(message String) String { i18n.TrIn("singularity-music", message) }
+
+/// Translates a message whose form depends on a count.
+fn trN(singular String, plural String, count i32) String { i18n.TrNIn("singularity-music", singular, plural, count) }

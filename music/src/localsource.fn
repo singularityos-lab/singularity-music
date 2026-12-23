@@ -1,0 +1,365 @@
+package music
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.mediasources as mediasources
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+/// The id of the source of the songs in the music folder.
+fn LocalId() String { "local" }
+
+fn pageSize() i32 { 200 }
+
+struct albumGroup implements col.Cloner<albumGroup> {
+    key String
+    order String
+    tracks col.Vec<LibraryTrack>
+
+    fn Clone(self) albumGroup {
+        albumGroup { key = text.Copy(self.key) order = text.Copy(self.order) tracks = col.CloneVec(self.tracks) }
+    }
+
+    fn newest(self) i64 {
+        var latest i64 = 0
+        self.tracks.Each(fn(at i32, track LibraryTrack) void capture(&latest) {
+            discard at
+            if track.Mtime > latest { latest = track.Mtime }
+        })
+        latest
+    }
+
+    fn artist(self) String { col.At(self.tracks, 0).Artist }
+
+    fn title(self) String {
+        const name = col.At(self.tracks, 0).Album
+        if name != "" return name
+        tr("Unknown Album")
+    }
+}
+
+struct artistGroup implements col.Cloner<artistGroup> {
+    name String
+    order String
+    albums texts.List
+
+    fn Clone(self) artistGroup {
+        artistGroup { name = text.Copy(self.name) order = text.Copy(self.order) albums = self.albums.Clone() }
+    }
+}
+
+struct orderedTrack {
+    order String
+    track LibraryTrack
+}
+
+fn fileAddress(path String) String { if path != "" { gio.FilenameToUri(path) } else { "" } }
+
+/// The item of a song of the library.
+fn TrackItem(track LibraryTrack) mediasources.MediaItem {
+    var item = mediasources.NewMediaItem(LocalId(), "track:" + track.Path, .Track, track.Title)
+    item.Artist = text.Copy(track.Artist)
+    item.Album = text.Copy(track.Album)
+    item.Subtitle = if track.Artist != "" { text.Copy(track.Artist) } else { text.Copy(track.Album) }
+    item.TrackNumber = track.Number
+    item.StreamUri = track.Uri()
+    item.ImageUrl = fileAddress(track.Cover)
+    item
+}
+
+fn songCount(count i32) String { i18n.Fill1(trN("%d song", "%d songs", count), format.I32(count)) }
+
+fn albumItem(group albumGroup) mediasources.MediaItem {
+    var item = mediasources.NewMediaItem(LocalId(), "album:" + group.key, .Album, group.title())
+    const artist = group.artist()
+    const count = songCount(group.tracks.Len())
+    item.Subtitle = if artist != "" { i18n.Fill2(tr("%s, %s"), artist, count) } else { count }
+    item.Artist = artist
+    var cover = ""
+    group.tracks.Each(fn(at i32, track LibraryTrack) void capture(&cover) {
+        discard at
+        if cover == "" { cover = text.Copy(track.Cover) }
+    })
+    item.ImageUrl = fileAddress(cover)
+    item
+}
+
+fn artistItem(group artistGroup) mediasources.MediaItem {
+    const count = group.albums.Len()
+    var item = mediasources.NewMediaItem(LocalId(), "artist:" + group.name, .Artist, group.name)
+    item.Subtitle = i18n.Fill1(trN("%d album", "%d albums", count), format.I32(count))
+    item
+}
+
+fn compareTracks(left LibraryTrack, right LibraryTrack) i32 {
+    const order = cells.CompareTexts(gio.Utf8Casefold(left.AlbumKey()), gio.Utf8Casefold(right.AlbumKey()))
+    if order != 0 return order
+    if left.Number != right.Number return left.Number - right.Number
+    cells.CompareTexts(left.Path, right.Path)
+}
+
+fn sortedTracks(library MusicLibrary) col.Vec<LibraryTrack> {
+    var ordered = col.NewVec<orderedTrack>()
+    library.All().Each(fn(at i32, track LibraryTrack) void capture(&ordered) {
+        discard at
+        ordered.Push(orderedTrack { order = gio.Utf8Casefold(track.Title) track = track.Clone() })
+    })
+    ordered.Sort(fn(left orderedTrack, right orderedTrack) i32 {
+        const order = cells.CompareTexts(left.order, right.order)
+        if order != 0 return order
+        cells.CompareTexts(left.track.Path, right.track.Path)
+    })
+    var tracks = col.NewVec<LibraryTrack>()
+    ordered.Each(fn(at i32, item orderedTrack) void capture(&tracks) {
+        discard at
+        tracks.Push(item.track.Clone())
+    })
+    tracks
+}
+
+fn albumGroups(library MusicLibrary) col.Vec<albumGroup> {
+    var groups = col.NewMap<albumGroup>()
+    library.All().Each(fn(at i32, track LibraryTrack) void capture(&groups) {
+        discard at
+        const key = track.AlbumKey()
+        const order = gio.Utf8Casefold(key)
+        if !groups.Has(order) {
+            groups.Set(order, albumGroup { key = key order = text.Copy(order) tracks = col.NewVec<LibraryTrack>() })
+        }
+        discard groups.Edit(order, fn(&group albumGroup) void capture(track) { group.tracks.Push(track.Clone()) })
+    })
+    var sorted = col.NewVec<albumGroup>()
+    groups.Each(fn(order String, group albumGroup) void capture(&sorted) {
+        discard order
+        var copy = group.Clone()
+        copy.tracks.Sort(compareTracks)
+        sorted.Push($copy)
+    })
+    sorted.Sort(fn(left albumGroup, right albumGroup) i32 { cells.CompareTexts(left.order, right.order) })
+    sorted
+}
+
+fn artistGroups(library MusicLibrary) col.Vec<artistGroup> {
+    var groups = col.NewMap<artistGroup>()
+    library.All().Each(fn(at i32, track LibraryTrack) void capture(&groups) {
+        discard at
+        if track.Artist == "" return
+        const order = gio.Utf8Casefold(track.Artist)
+        if !groups.Has(order) {
+            groups.Set(order, artistGroup { name = text.Copy(track.Artist) order = text.Copy(order) albums = texts.NewList() })
+        }
+        const key = track.AlbumKey()
+        discard groups.Edit(order, fn(&group artistGroup) void capture(key) {
+            if !holdsText(group.albums, key) { group.albums.Append(text.Copy(key)) }
+        })
+    })
+    var sorted = col.NewVec<artistGroup>()
+    groups.Each(fn(order String, group artistGroup) void capture(&sorted) {
+        discard order
+        sorted.Push(group.Clone())
+    })
+    sorted.Sort(fn(left artistGroup, right artistGroup) i32 { cells.CompareTexts(left.order, right.order) })
+    sorted
+}
+
+fn holdsText(list texts.List, wanted String) bool {
+    var at = 0
+    while at < list.Len() {
+        if text.Equal(list.At(at), wanted) return true
+        at += 1
+    }
+    false
+}
+
+fn slicePage(title String, all col.Vec<mediasources.MediaItem>, token String) mediasources.MediaPage {
+    var page = mediasources.NewMediaPage(title)
+    const offset = mediasources.PageOffset(token)
+    var at = offset
+    while at < all.Len() && at < offset + pageSize() {
+        page.Add(col.At(all, at))
+        at += 1
+    }
+    page.Total = all.Len()
+    page.NextToken = mediasources.NextPageToken(offset, page.Items.Len(), all.Len())
+    page
+}
+
+fn emptyLibrary(library MusicLibrary) mediasources.MediaPage {
+    var page = mediasources.NewMediaPage(tr("Library"))
+    page.Notice = i18n.Fill1(tr("No songs in %s."), library.RootFolder())
+    page.ActionLabel = tr("Open Files")
+    page.ActionUri = "music:open-files"
+    page
+}
+
+fn rootPage(library MusicLibrary) mediasources.MediaPage {
+    var page = mediasources.NewMediaPage(tr("Library"))
+    var songs = mediasources.NewMediaItem(LocalId(), "songs", .Folder, tr("Songs"))
+    songs.Subtitle = songCount(library.Size())
+    page.Add($songs)
+    page.Add(mediasources.NewMediaItem(LocalId(), "albums", .Folder, tr("Albums")))
+    page.Add(mediasources.NewMediaItem(LocalId(), "artists", .Folder, tr("Artists")))
+    page
+}
+
+fn trackItems(tracks col.Vec<LibraryTrack>) col.Vec<mediasources.MediaItem> {
+    var items = col.NewVec<mediasources.MediaItem>()
+    tracks.Each(fn(at i32, track LibraryTrack) void capture(&items) {
+        discard at
+        items.Push(TrackItem(track))
+    })
+    items
+}
+
+fn albumItems(groups col.Vec<albumGroup>) col.Vec<mediasources.MediaItem> {
+    var items = col.NewVec<mediasources.MediaItem>()
+    groups.Each(fn(at i32, group albumGroup) void capture(&items) {
+        discard at
+        items.Push(albumItem(group))
+    })
+    items
+}
+
+fn artistItems(library MusicLibrary) col.Vec<mediasources.MediaItem> {
+    var items = col.NewVec<mediasources.MediaItem>()
+    artistGroups(library).Each(fn(at i32, group artistGroup) void capture(&items) {
+        discard at
+        items.Push(artistItem(group))
+    })
+    items
+}
+
+fn recentAlbums(library MusicLibrary) col.Vec<albumGroup> {
+    var groups = albumGroups(library)
+    groups.Sort(fn(left albumGroup, right albumGroup) i32 {
+        const first = left.newest()
+        const second = right.newest()
+        if first < second return 1
+        if first > second return -1
+        cells.CompareTexts(left.order, right.order)
+    })
+    groups
+}
+
+fn albumPage(library MusicLibrary, key String, token String) Result<mediasources.MediaPage, mediasources.MediaProblem> {
+    const wanted = gio.Utf8Casefold(key)
+    var page Option<mediasources.MediaPage> = .None
+    albumGroups(library).Each(fn(at i32, group albumGroup) void capture(&page, wanted, token) {
+        discard at
+        if text.Equal(group.order, wanted) { page = .Some(slicePage(group.title(), trackItems(group.tracks), token)) }
+    })
+    match page {
+        Some(found): .Ok(found)
+        None: .Err(mediasources.NewProblem(.NotFound, tr("Album removed from the library")))
+    }
+}
+
+fn artistPage(library MusicLibrary, name String, token String) Result<mediasources.MediaPage, mediasources.MediaProblem> {
+    var items = col.NewVec<mediasources.MediaItem>()
+    albumGroups(library).Each(fn(at i32, group albumGroup) void capture(&items, name) {
+        discard at
+        if text.Equal(group.artist(), name) { items.Push(albumItem(group)) }
+    })
+    if items.Len() == 0 return .Err(mediasources.NewProblem(.NotFound, tr("Artist removed from the library")))
+    .Ok(slicePage(name, items, token))
+}
+
+fn afterPrefix(value String, prefix String) String {
+    const from = cells.Length(prefix)
+    cells.Substring(value, from, cells.Length(value) - from)
+}
+
+fn browseLibrary(library MusicLibrary, node String, token String) Result<mediasources.MediaPage, mediasources.MediaProblem> {
+    if node == "" return .Ok(rootPage(library))
+    const listing = node == "songs" || node == "albums" || node == "artists" || node == "recent"
+    if listing && library.Size() == 0 return .Ok(emptyLibrary(library))
+    if node == "songs" return .Ok(slicePage(tr("Songs"), trackItems(sortedTracks(library)), token))
+    if node == "albums" return .Ok(slicePage(tr("Albums"), albumItems(albumGroups(library)), token))
+    if node == "recent" return .Ok(slicePage(tr("Recently Added"), albumItems(recentAlbums(library)), token))
+    if node == "artists" return .Ok(slicePage(tr("Artists"), artistItems(library), token))
+    if text.StartsWith(node, "album:") return albumPage(library, afterPrefix(node, "album:"), token)
+    if text.StartsWith(node, "artist:") return artistPage(library, afterPrefix(node, "artist:"), token)
+    .Err(mediasources.NewProblem(.NotFound, tr("Nothing to show here")))
+}
+
+fn matchesTerms(value String, terms texts.List) bool {
+    const plain = gio.Utf8Casefold(value)
+    var at = 0
+    while at < terms.Len() {
+        if cells.IndexOf(plain, terms.At(at), 0) < 0 return false
+        at += 1
+    }
+    true
+}
+
+fn searchLibrary(library MusicLibrary, query String, token String) mediasources.MediaPage {
+    var terms = texts.NewList()
+    const words = texts.Split(query, 32)
+    var at = 0
+    while at < words.Len() {
+        const word = texts.Trim(words.At(at))
+        if word != "" { terms.Append(gio.Utf8Casefold(word)) }
+        at += 1
+    }
+    if terms.Len() == 0 return mediasources.NewMediaPage(tr("Results"))
+    var items = col.NewVec<mediasources.MediaItem>()
+    albumGroups(library).Each(fn(index i32, group albumGroup) void capture(&items, terms) {
+        discard index
+        const first = col.At(group.tracks, 0)
+        if matchesTerms(first.Album + " " + first.Artist, terms) { items.Push(albumItem(group)) }
+    })
+    artistGroups(library).Each(fn(index i32, group artistGroup) void capture(&items, terms) {
+        discard index
+        if matchesTerms(group.name, terms) { items.Push(artistItem(group)) }
+    })
+    sortedTracks(library).Each(fn(index i32, track LibraryTrack) void capture(&items, terms) {
+        discard index
+        if matchesTerms(track.Title + " " + track.Artist + " " + track.Album, terms) { items.Push(TrackItem(track)) }
+    })
+    slicePage(tr("Results"), items, token)
+}
+
+/// Makes the source of the songs in the music folder.
+fn NewLocalSource(library MusicLibrary) mediasources.MediaSource {
+    const source = mediasources.NewMediaSource(mediasources.SourceInfo {
+        Id = LocalId() Title = tr("Library") IconName = "folder-music-symbolic" Kinds = mediasources.KindAudio()
+        Features = mediasources.FeatureBrowse() | mediasources.FeatureSearch() | mediasources.FeaturePlay() AccountCapability = ""
+    })
+    const browsed = library.Clone()
+    source.SetBrowse(fn(request mediasources.PageRequest) void capture($browsed) {
+        const shown = browsed.Clone()
+        const node = text.Copy(request.Node)
+        const token = text.Copy(request.Token)
+        const stop = request.Stop.Clone()
+        const answer = request.Done.Clone()
+        browsed.Refresh(fn() void capture($shown, $node, $token, $stop, $answer) {
+            if stop.IsRequested() {
+                answer.Call(.Err(mediasources.NewProblem(.Cancelled, "Cancelled")))
+                return
+            }
+            answer.Call(browseLibrary(shown, node, token))
+        })
+    })
+    const searched = library.Clone()
+    source.SetSearch(fn(request mediasources.PageRequest) void capture($searched) {
+        const shown = searched.Clone()
+        const query = text.Copy(request.Query)
+        const token = text.Copy(request.Token)
+        const answer = request.Done.Clone()
+        searched.Refresh(fn() void capture($shown, $query, $token, $answer) { answer.Call(.Ok(searchLibrary(shown, query, token))) })
+    })
+    source.SetResolve(fn(request mediasources.PlayRequest) void {
+        if request.Item.StreamUri == "" {
+            request.Done.Call(.Err(mediasources.NewProblem(.NotFound, tr("The file is missing"))))
+            return
+        }
+        request.Done.Call(.Ok(mediasources.StreamPlayback(request.Item.StreamUri)))
+    })
+    const told = source.Clone()
+    discard library.Changed.Connect(fn() void capture($told) { told.Changed() })
+    source
+}

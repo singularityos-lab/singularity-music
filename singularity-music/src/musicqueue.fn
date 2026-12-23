@@ -1,0 +1,218 @@
+package main
+
+import music
+import sinty.cells as cells
+import sit
+import std.format
+
+struct queuePopover {
+    popover sit.Popover
+    list sit.ListBox
+    parent sit.WidgetRef
+}
+
+/// The popover with the songs that play next.
+methods MusicWindow {
+    fn queueList(self) Option<sit.ListBox> {
+        cells.Read<windowState, Option<sit.ListBox>>(self.state, fn(state windowState) Option<sit.ListBox> {
+            match state.queue {
+                Some(open): .Some(open.list)
+                None: .None
+            }
+        })
+    }
+
+    fn queuePopover(self) Option<queuePopover> { cells.Read<windowState, Option<queuePopover>>(self.state, fn(state windowState) Option<queuePopover> { state.queue }) }
+
+    fn showQueue(self, anchor Option<sit.Button>) void {
+        const target = match anchor {
+            Some(button): button
+            None: if self.root.GetVisibleChildName() == "player" { self.nowPlaying.Queue } else { self.transport.Queue }
+        }
+        if self.queuePopover().IsNone() { self.buildQueue(target) }
+        const open = self.queuePopover() else { return }
+        const place = target.AsWidget()
+        if open.parent.Id() != place.Id() {
+            open.popover.Unparent()
+            open.popover.SetParent(target)
+            self.state.Edit(fn(&state windowState) void capture(open, place) {
+                state.queue = .Some(queuePopover { popover = open.popover list = open.list parent = place })
+            })
+        }
+        open.popover.Popup()
+    }
+
+    fn buildQueue(self, target sit.Button) void {
+        const popover = sit.NewPopover()
+        const box = sit.NewBox(.Vertical, 0)
+        box.SetSizeRequest(320, -1)
+        const header = sit.NewBox(.Horizontal, 0)
+        header.SetMarginStart(12)
+        header.SetMarginEnd(4)
+        header.SetMarginTop(8)
+        header.SetMarginBottom(4)
+        const title = sit.NewLabel(tr("Queue"))
+        title.AddCssClass("heading")
+        title.SetHalign(.Start)
+        title.SetHexpand(true)
+        header.Append(title)
+        const add = sit.NewButtonFromIconName("list-add-symbolic")
+        add.AddCssClass("flat")
+        add.SetTooltipText(tr("Add Files"))
+        const adder = self.Clone()
+        discard add.OnClicked(fn() void capture($adder, popover) {
+            popover.Popdown()
+            adder.OpenFiles()
+        })
+        header.Append(add)
+        const clear = sit.NewButtonFromIconName("edit-clear-all-symbolic")
+        clear.AddCssClass("flat")
+        clear.SetTooltipText(tr("Clear Queue"))
+        const queue = self.Queue.Clone()
+        discard clear.OnClicked(fn() void capture($queue, popover) {
+            popover.Popdown()
+            queue.Clear()
+        })
+        header.Append(clear)
+        box.Append(header)
+        const line = sit.NewSeparator(.Horizontal)
+        line.SetMarginBottom(4)
+        box.Append(line)
+        const scroll = sit.NewScrolledWindow()
+        scroll.SetVexpand(true)
+        scroll.SetPolicy(.Never, .Automatic)
+        scroll.SetSizeRequest(-1, 320)
+        const list = sit.NewListBox()
+        list.SetSelectionMode(.Single)
+        const player = self.Clone()
+        discard list.OnRowActivated(fn(row sit.ListBoxRow) void capture($player, popover) {
+            popover.Popdown()
+            player.playTrack(player.Queue.PlayIndex(row.GetIndex()))
+        })
+        scroll.SetChild(list)
+        box.Append(scroll)
+        popover.SetChild(box)
+        popover.SetHasArrow(true)
+        popover.SetParent(target)
+        const place = target.AsWidget()
+        self.state.Edit(fn(&state windowState) void capture(popover, list, place) {
+            state.queue = .Some(queuePopover { popover = popover list = list parent = place })
+        })
+        var at = 0
+        while at < self.Queue.Count() {
+            match self.Queue.GetTrack(at) {
+                Some(track): { self.addQueueRow(track, -1) }
+                None: {}
+            }
+            at += 1
+        }
+        self.selectCurrentRow()
+    }
+
+    fn selectCurrentRow(self) void {
+        const list = self.queueList() else { return }
+        const index = self.Queue.CurrentIndex()
+        if index < 0 return
+        const row = list.GetRowAtIndex(index) else { return }
+        list.SelectRow(row)
+    }
+
+    fn addQueueRow(self, track music.TrackInfo, index i32) void {
+        const list = self.queueList() else { return }
+        const row = sit.NewListBoxRow()
+        const box = sit.NewBox(.Horizontal, 8)
+        box.SetMarginStart(12)
+        box.SetMarginEnd(12)
+        box.SetMarginTop(6)
+        box.SetMarginBottom(6)
+        const number = sit.NewLabel("")
+        number.AddCssClass("dim-label")
+        number.AddCssClass("numeric")
+        number.SetWidthChars(2)
+        number.SetXalign(1.0)
+        const info = sit.NewBox(.Vertical, 1)
+        info.SetHexpand(true)
+        const title = sit.NewLabel(track.Title())
+        title.SetHalign(.Start)
+        title.SetEllipsize(.End)
+        const name = track.Artist()
+        const artist = sit.NewLabel(if name != tr("Unknown Artist") && name != "Unknown Artist" { name } else { "" })
+        artist.SetHalign(.Start)
+        artist.AddCssClass("dim-label")
+        artist.AddCssClass("caption")
+        artist.SetEllipsize(.End)
+        info.Append(title)
+        info.Append(artist)
+        box.Append(number)
+        box.Append(info)
+        row.SetChild(box)
+        if index < 0 { list.Append(row) } else { list.Insert(row, index) }
+        renumberRows(list)
+    }
+
+    fn connectQueue(self) void {
+        const added = self.Clone()
+        discard self.Queue.TrackAdded.Connect(fn(track music.TrackInfo) void capture($added) {
+            added.addQueueRow(track, -1)
+            added.updateActions()
+        })
+        const placed = self.Clone()
+        discard self.Queue.TrackInserted.Connect(fn(change music.Inserted) void capture($placed) { placed.addQueueRow(change.Track, change.Index) })
+        const removed = self.Clone()
+        discard self.Queue.TrackRemoved.Connect(fn(index i32) void capture($removed) {
+            const list = removed.queueList() else { return }
+            match list.GetRowAtIndex(index) {
+                Some(row): { list.Remove(row) }
+                None: {}
+            }
+            renumberRows(list)
+        })
+        const cleared = self.Clone()
+        discard self.Queue.Cleared.Connect(fn() void capture($cleared) { cleared.queueCleared() })
+        const changed = self.Clone()
+        discard self.Queue.CurrentChanged.Connect(fn(track music.TrackInfo) void capture($changed) {
+            changed.nowPlaying.UpdateTrack(.Some(track.Clone()))
+            changed.selectCurrentRow()
+            changed.updateActions()
+        })
+    }
+
+    fn queueCleared(self) void {
+        self.finishScrobble()
+        match self.queueList() {
+            Some(list): { list.RemoveAll() }
+            None: {}
+        }
+        self.player().Stop()
+        self.useBackend(self.local.Player)
+        self.showRoot("browse")
+        self.nowPlaying.UpdateTrack(.None)
+        self.transport.UpdateTrack(.None)
+        self.setPlayingUi(false)
+        self.nowPlaying.ResetPosition()
+        self.mpris.SetStopped()
+        self.mpris.UpdateTrack(.None)
+        match self.mini() {
+            Some(mini): {
+                mini.UpdateTrack(.None)
+                mini.UpdatePlayback(false)
+                mini.ResetPosition()
+            }
+            None: {}
+        }
+        self.updateWelcome()
+        self.updateActions()
+    }
+}
+
+fn renumberRows(list sit.ListBox) void {
+    var at = 0
+    while true {
+        const row = list.GetRowAtIndex(at) else { return }
+        at += 1
+        const box = row.GetChild() else { continue }
+        const first = box.GetFirstChild() else { continue }
+        const number = first.AsLabel() else { continue }
+        number.SetLabel(format.I32(at))
+    }
+}

@@ -1,0 +1,154 @@
+package main
+
+import reals
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.mediasources as mediasources
+import sit
+import std.text
+
+struct lyricsState {
+    lyrics Option<mediasources.Lyrics>
+    labels col.Vec<sit.Label>
+    current i32
+}
+
+/// The words of the song that plays, following it when they are timed.
+struct LyricsView {
+    Root sit.Box
+    stack sit.Stack
+    scroll sit.ScrolledWindow
+    lines sit.Box
+    status sit.Label
+    credit sit.Label
+    state cells.Cell<lyricsState>
+
+    fn Clone(self) LyricsView {
+        LyricsView {
+            Root = self.Root stack = self.stack scroll = self.scroll lines = self.lines status = self.status credit = self.credit
+            state = self.state.Clone()
+        }
+    }
+
+    fn ShowMessage(self, message String) void {
+        self.state.Edit(fn(&state lyricsState) void { state.lyrics = .None })
+        self.status.SetLabel(message)
+        self.stack.SetVisibleChildName("status")
+        self.credit.SetLabel("")
+    }
+
+    fn SetLyrics(self, lyrics mediasources.Lyrics) void {
+        self.state.Edit(fn(&state lyricsState) void capture(lyrics) {
+            state.lyrics = .Some(lyrics.Clone())
+            state.labels.Clear()
+            state.current = -1
+        })
+        clearBox(self.lines)
+        if lyrics.Instrumental {
+            self.ShowMessage(tr("Instrumental"))
+            return
+        }
+        var labels = col.NewVec<sit.Label>()
+        lyrics.Lines.Each(fn(at i32, line mediasources.LyricLine) void capture(&labels, lyrics, self) {
+            discard at
+            const label = sit.NewLabel(line.Text)
+            label.SetWrap(true)
+            label.SetXalign(0.0)
+            label.AddCssClass("music-lyric-line")
+            label.AddCssClass("title-3")
+            if lyrics.Synced { label.AddCssClass("music-lyric-pending") }
+            self.lines.Append(label)
+            labels.Push(label)
+        })
+        self.state.Edit(fn(&state lyricsState) void capture(labels) {
+            labels.Each(fn(at i32, label sit.Label) void capture(&state) {
+                discard at
+                state.labels.Push(label)
+            })
+        })
+        self.credit.SetLabel(if lyrics.Attribution != "" { i18n.Fill1(tr("Lyrics from %s"), lyrics.Attribution) } else { "" })
+        self.stack.SetVisibleChildName("lines")
+        self.scroll.GetVadjustment().SetValue(0.0)
+    }
+
+    /// Marks the line sung at a time in nanoseconds.
+    fn UpdatePosition(self, position i64) void {
+        const at = cells.Read<lyricsState, i32>(self.state, fn(state lyricsState) i32 capture(position) {
+            lineAt(state.lyrics, position / 1000000, state.current)
+        })
+        const labels = cells.Change<lyricsState, col.Vec<sit.Label>>(self.state, fn(&state lyricsState) col.Vec<sit.Label> capture(at) {
+            var changed = col.NewVec<sit.Label>()
+            if at == state.current return changed
+            state.current = at
+            state.labels.Each(fn(_index i32, label sit.Label) void capture(&changed) { changed.Push(label) })
+            changed
+        })
+        labels.Each(fn(index i32, label sit.Label) void capture(at) {
+            if index <= at { label.RemoveCssClass("music-lyric-pending") } else { label.AddCssClass("music-lyric-pending") }
+            if index != at { label.RemoveCssClass("music-lyric-current") }
+        })
+        if at < 0 || at >= labels.Len() return
+        const height = self.scroll.GetHeight()
+        const lines = self.lines
+        const adjustment = self.scroll.GetVadjustment()
+        labels.Visit(at, fn(label sit.Label) void capture(height, lines, adjustment) {
+            label.AddCssClass("music-lyric-current")
+            const point = label.ComputePoint(lines, 0.0, 0.0) else { return }
+            adjustment.SetValue(reals.Larger(0.0, point[1] - f64.From(height) / 3.0))
+        })
+    }
+}
+
+/// The line sung at a time, or the one shown when the words are not timed.
+fn lineAt(lyrics Option<mediasources.Lyrics>, milliseconds i64, shown i32) i32 {
+    match lyrics {
+        Some(found): if found.Synced { found.IndexAt(milliseconds) } else { shown }
+        None: shown
+    }
+}
+
+fn clearBox(box sit.Box) void {
+    while true {
+        const child = box.GetFirstChild() else { return }
+        box.Remove(child)
+    }
+}
+
+fn NewLyricsView() LyricsView {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("music-lyrics")
+    root.SetSizeRequest(280, -1)
+    const stack = sit.NewStack()
+    stack.SetVexpand(true)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    const lines = sit.NewBox(.Vertical, 10)
+    lines.SetMarginStart(24)
+    lines.SetMarginEnd(24)
+    lines.SetMarginTop(48)
+    lines.SetMarginBottom(120)
+    scroll.SetChild(lines)
+    discard stack.AddNamed(scroll, "lines")
+    const status = sit.NewLabel("")
+    status.SetWrap(true)
+    status.SetJustify(.Center)
+    status.AddCssClass("dim-label")
+    status.SetMarginStart(24)
+    status.SetMarginEnd(24)
+    discard stack.AddNamed(status, "status")
+    root.Append(stack)
+    const credit = sit.NewLabel("")
+    credit.AddCssClass("caption")
+    credit.AddCssClass("dim-label")
+    credit.SetMarginBottom(12)
+    credit.SetMarginTop(6)
+    credit.SetEllipsize(.End)
+    root.Append(credit)
+    const made = LyricsView {
+        Root = root stack = stack scroll = scroll lines = lines status = status credit = credit
+        state = cells.NewCell<lyricsState>(lyricsState { lyrics = .None labels = col.NewVec<sit.Label>() current = -1 })
+    }
+    made.ShowMessage(tr("No lyrics"))
+    made
+}
