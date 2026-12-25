@@ -6,14 +6,14 @@ fcs strict
 target linux
 source src
 test_source tests
-dependency sinty 0.1.62 path ../../libsinty-own/repo/sinty
-dependency sinty.cells 0.1.0 path ../../libsinty-own/repo/cells
-dependency sinty.i18n 0.1.6 path ../../libsinty-own/repo/i18n
-dependency sinty.media 0.1.0 path ../../libsinty-own/repo/media
-dependency sinty.mediasources 0.1.0 path ../../libsinty-own/repo/mediasources
-dependency sinty.values 0.1.0 path ../../libsinty-own/repo/values
-dependency sit 1.0.0 path ../../libsinty-own/sit/foundation/sit
-dependency sit.gio 1.0.0 path ../../libsinty-own/sit/foundation/gio
+dependency sinty ^0.2.0 registry foundation
+dependency sinty.cells ^0.1.0 registry foundation
+dependency sinty.i18n ^0.1.7 registry foundation
+dependency sinty.media ^0.2.0 registry foundation
+dependency sinty.mediasources ^0.1.0 registry foundation
+dependency sinty.values ^0.1.0 registry foundation
+dependency sit ^1.0.0 registry foundation
+dependency sit.gio ^1.0.0 registry foundation
 dependency sinty.collections ^0.1.2 registry foundation
 dependency keyfile ^0.1.0 registry foundation
 dependency linux ^0.2.15 registry foundation
