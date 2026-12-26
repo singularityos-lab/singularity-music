@@ -150,7 +150,7 @@ fn baseName(uri String) String {
         Some(found): { return lastPart(found.Filename) }
         None: {}
     }
-    const part = lastPart(cells.Split(cells.Split(uri, "?", 2).At(0), "#", 2).At(0))
+    const part = lastPart(cells.Split(cells.Substring(uri, 0, cells.IndexOf(uri, "?", 0)) + "#", "#", 2).At(0))
     match gio.UriUnescape(part, "", false) {
         Some(plain): plain
         None: part
