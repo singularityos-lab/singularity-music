@@ -1,10 +1,10 @@
-# Singularity Music
+# Sinty Music
 
 > [!IMPORTANT]
 > Report bugs and request features in the
-> [Singularity Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
+> [Sinty Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
 
-Music player for the Singularity Desktop.
+Music player for the Sinty Desktop.
 
 - Library of the Music folder (or another folder chosen in Settings) by songs, albums and artists, with search
 - Queue with shuffle and repeat, Now Playing with synced lyrics, mini player, media keys and MPRIS
