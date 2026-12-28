@@ -109,6 +109,7 @@ fn lineAt(lyrics Option<mediasources.Lyrics>, milliseconds i64, shown i32) i32 {
 }
 
 fn clearBox(box sit.Box) void {
+    sit.ReleaseChildren(box)
     while true {
         const child = box.GetFirstChild() else { return }
         box.Remove(child)
