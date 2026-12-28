@@ -377,12 +377,11 @@ struct MusicWindow implements col.Cloner<MusicWindow> {
         dialog.SetTitle(tr("Choose Music Folder"))
         const window = self.Clone()
         dialog.SelectFolderAsync(.Some(self.App.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($window) {
-            const uri = asked.SelectFolderFinish($result) else { return }
-            const folder = gio.FilenameFromUri(uri) else { return }
+            const folder = asked.SelectFolderFinish($result) else { return }
             match window.settings {
-                Some(settings): { discard settings.SetString("library-folder", folder.Filename) }
+                Some(settings): { discard settings.SetString("library-folder", folder) }
                 None: {
-                    window.library.SetFolder(folder.Filename)
+                    window.library.SetFolder(folder)
                     window.library.Invalidate()
                 }
             }
