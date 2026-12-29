@@ -28,7 +28,7 @@ struct MprisExporter implements col.Cloner<MprisExporter> {
     /// Publishes the player; what the controls ask for goes to the handler.
     fn Start(self, $command fn(media.MprisCommand) void) void {
         const identity = media.MprisIdentity {
-            Identity = "Singularity Music"
+            Identity = "Sinty Music"
             DesktopEntry = "dev.sinty.music"
             CanRaise = false
             UriSchemes = texts.Split("file", 44)
