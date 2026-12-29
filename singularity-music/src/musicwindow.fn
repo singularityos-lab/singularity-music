@@ -475,7 +475,7 @@ fn NewMusicWindow(host sinty.AppHost, library music.MusicLibrary) MusicWindow {
     const app = host.NewWindow(tr("Music"), 1060, 680)
     const settings = sinty.SafeSettings("dev.sinty.music")
     const local = music.NewGstAudioPlayer()
-    const agent = "Singularity-Music/0.1 ( https://github.com/singularityos-lab )"
+    const agent = "Sinty-Music/0.1 ( https://github.com/singularityos-lab )"
     const sourceHost = mediasources.NewAppMediaHost("dev.sinty.music", mediasources.KindAudio(), agent)
     sourceHost.AttachWindow(app.Window)
     SetArtworkAgent(agent)
