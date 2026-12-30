@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Music
+Name[es]=Música
+Name[it]=Musica
 Comment=Play music and audio files
+Comment[es]=Reproduce música y archivos de audio
+Comment[it]=Ascolta musica e file audio
 Exec=singularity-music %f
 Icon=dev.sinty.music
 Terminal=false
@@ -13,8 +17,12 @@ Actions=shuffle-all;open-files;
 
 [Desktop Action shuffle-all]
 Name=Shuffle All Music
+Name[es]=Reproducir todo en orden aleatorio
+Name[it]=Riproduci tutto in ordine casuale
 Exec=singularity-music --shuffle-all
 
 [Desktop Action open-files]
 Name=Open Files
+Name[es]=Abrir archivos
+Name[it]=Apri file
 Exec=singularity-music --open-files

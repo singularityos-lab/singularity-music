@@ -137,7 +137,7 @@ methods MusicWindow {
         title.SetHalign(.Start)
         title.SetEllipsize(.End)
         const name = track.Artist()
-        const artist = sit.NewLabel(if name != tr("Unknown Artist") && name != "Unknown Artist" { name } else { "" })
+        const artist = sit.NewLabel(if name != tr("Unknown Artist") { name } else { "" })
         artist.SetHalign(.Start)
         artist.AddCssClass("dim-label")
         artist.AddCssClass("caption")

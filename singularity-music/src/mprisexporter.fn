@@ -91,7 +91,7 @@ struct MprisExporter implements col.Cloner<MprisExporter> {
         artists.Append(found.Artist())
         fields.AddEntry("xesam:artist", sinty.VariantStrings(artists))
         const album = found.Album()
-        if album != "" && album != "Unknown Album" { fields.AddEntry("xesam:album", sinty.VariantText(album)) }
+        if album != "" && album != tr("Unknown Album") { fields.AddEntry("xesam:album", sinty.VariantText(album)) }
         if found.Duration() > 0 { fields.AddEntry("mpris:length", sinty.VariantInt64(found.Duration() / 1000)) }
         if art != "" { fields.AddEntry("mpris:artUrl", sinty.VariantText(art)) }
         fields.End()

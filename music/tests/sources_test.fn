@@ -214,7 +214,8 @@ test "the local source lists, searches and plays the library" {
             Err(_): {}
         }
     })
-    const uri = heard.With(fn(kept String) String { text.Copy(kept) })
+    var uri = ""
+    heard.With(fn(kept String) void capture(&uri) { uri = text.Copy(kept) })
     expect(text.StartsWith(uri, "file://") && text.EndsWith(uri, "Low%20Tide.ogg"))
     const track = TrackFromItem(tide)
     expect(!track.Resolved() && track.SourceId() == "local" && track.Artist() == "Northfield Quartet")

@@ -1,0 +1,550 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-music\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d album"
+msgid_plural "%d albums"
+msgstr[0] "%d álbum"
+msgstr[1] "%d álbumes"
+
+#, c-format
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d elemento"
+msgstr[1] "%d elementos"
+
+#, c-format
+msgid "%d song"
+msgid_plural "%d songs"
+msgstr[0] "%d canción"
+msgstr[1] "%d canciones"
+
+#, c-format
+msgid "%s is not ready. Spotify keeps playing on the current device."
+msgstr "%s no está listo. Spotify sigue sonando en el dispositivo actual."
+
+#, c-format
+msgid "%s opens in its own app"
+msgstr "%s se abre en su propia aplicación"
+
+#, c-format
+msgid "%s was removed"
+msgstr "%s se quitó"
+
+#, c-format
+msgid "%s, %s"
+msgstr "%s, %s"
+
+msgid "Add Files"
+msgstr "Añadir archivos"
+
+msgid "Add a Music Service"
+msgstr "Añadir un servicio de música"
+
+msgid "Add audio files or entire folders to the queue"
+msgstr "Añade archivos de audio o carpetas enteras a la cola"
+
+msgid "Add audio files or entire folders to the queue."
+msgstr "Añade archivos de audio o carpetas enteras a la cola."
+
+msgid "Add or fix the account in Settings"
+msgstr "Añade o corrige la cuenta en Configuración"
+
+msgid "Add to Playlist"
+msgstr "Añadir a lista de reproducción"
+
+msgid "Add to Queue"
+msgstr "Añadir a la cola"
+
+#, c-format
+msgid "Add to Queue on %s"
+msgstr "Añadir a la cola en %s"
+
+#, c-format
+msgid "Added %d song to the queue"
+msgid_plural "Added %d songs to the queue"
+msgstr[0] "%d canción añadida a la cola"
+msgstr[1] "%d canciones añadidas a la cola"
+
+msgid "Added to the Spotify queue"
+msgstr "Añadida a la cola de Spotify"
+
+#, c-format
+msgid "Album by %s, %s"
+msgstr "Álbum de %s, %s"
+
+msgid "Album removed from the library"
+msgstr "Álbum quitado de la biblioteca"
+
+#, c-format
+msgid "Album, %s"
+msgstr "Álbum, %s"
+
+msgid "Albums"
+msgstr "Álbumes"
+
+msgid "Artist removed from the library"
+msgstr "Artista quitado de la biblioteca"
+
+#, c-format
+msgid "Artist, %d album"
+msgid_plural "Artist, %d albums"
+msgstr[0] "Artista, %d álbum"
+msgstr[1] "Artista, %d álbumes"
+
+msgid "Artists"
+msgstr "Artistas"
+
+msgid "Audio Files"
+msgstr "Archivos de audio"
+
+msgid "Available from Spotify as a snap or as a community Flatpak on Flathub"
+msgstr "Disponible desde Spotify como snap o como Flatpak de la comunidad en Flathub"
+
+msgid "Back"
+msgstr "Atrás"
+
+#, c-format
+msgid "Can't play %s: %s"
+msgstr "No se puede reproducir %s: %s"
+
+msgid "Change the options of Music in Settings"
+msgstr "Cambia las opciones de Música en Configuración"
+
+msgid "Choose Music Folder"
+msgstr "Elegir carpeta de música"
+
+msgid "Choose a Device"
+msgstr "Elegir un dispositivo"
+
+msgid "Choose a player"
+msgstr "Elegir un reproductor"
+
+msgid "Choose files to play"
+msgstr "Elegir archivos para reproducir"
+
+msgid "Choose the Spotify device that plays"
+msgstr "Elegir el dispositivo Spotify que reproduce"
+
+msgid "Clear Queue"
+msgstr "Vaciar cola"
+
+msgid "Client ID"
+msgstr "ID de cliente"
+
+msgid "Client ID saved. Sign in next."
+msgstr "ID de cliente guardado. Ahora inicia sesión."
+
+msgid "Close Window"
+msgstr "Cerrar ventana"
+
+msgid "Connect Jellyfin, Navidrome or ListenBrainz in Online Accounts."
+msgstr "Conecta Jellyfin, Navidrome o ListenBrainz en Cuentas en línea."
+
+msgid "Connect Your Spotify App"
+msgstr "Conecta tu aplicación de Spotify"
+
+msgid "Copy the Redirect URI"
+msgstr "Copiar URI de redirección"
+
+msgid "Could Not Load"
+msgstr "No se pudo cargar"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Enter the client ID of your Spotify app"
+msgstr "Introduce el ID de cliente de tu aplicación de Spotify"
+
+msgid "File"
+msgstr "Archivo"
+
+msgid "Finish signing in to Spotify in your browser"
+msgstr "Termina de iniciar sesión en Spotify en el navegador"
+
+msgid "Get Spotify"
+msgstr "Obtener Spotify"
+
+msgid "Getting the Song…"
+msgstr "Obteniendo la canción…"
+
+msgid "Instrumental"
+msgstr "Instrumental"
+
+msgid "Invite More People…"
+msgstr "Invitar a más personas…"
+
+msgid "Library"
+msgstr "Biblioteca"
+
+msgid "Library (Ctrl+1)"
+msgstr "Biblioteca (Ctrl+1)"
+
+msgid "Listen Now"
+msgstr "Escuchar ahora"
+
+msgid "Listen Together to Hear Only…"
+msgstr "Unirse solo para escuchar…"
+
+msgid "Listen Together…"
+msgstr "Escuchar juntos…"
+
+msgid "Listening Together"
+msgstr "Escuchando juntos"
+
+msgid "Looking for lyrics…"
+msgstr "Buscando la letra…"
+
+msgid "Lyrics"
+msgstr "Letra"
+
+msgid "Lyrics (Ctrl+Y)"
+msgstr "Letra (Ctrl+Y)"
+
+#, c-format
+msgid "Lyrics from %s"
+msgstr "Letra de %s"
+
+msgid "Mini Player"
+msgstr "Minirreproductor"
+
+msgid "Music"
+msgstr "Música"
+
+msgid "Mute"
+msgstr "Silenciar"
+
+msgid "Next"
+msgstr "Siguiente"
+
+msgid "Next (Ctrl+Right)"
+msgstr "Siguiente (Ctrl+Derecha)"
+
+msgid "No Results"
+msgstr "Sin resultados"
+
+msgid "No devices. Open Spotify on your phone, a speaker or this computer."
+msgstr "No hay dispositivos. Abre Spotify en el teléfono, en un altavoz o en este equipo."
+
+msgid "No lyrics"
+msgstr "Sin letra"
+
+msgid "No lyrics for songs played on Spotify devices"
+msgstr "Sin letra para canciones que suenan en dispositivos Spotify"
+
+msgid "No lyrics for this song"
+msgstr "No hay letra para esta canción"
+
+#, c-format
+msgid "No songs in %s."
+msgstr "No hay canciones en %s."
+
+msgid "No track playing"
+msgstr "Ninguna canción en reproducción"
+
+msgid "Not Playing"
+msgstr "Nada en reproducción"
+
+msgid "Nothing Here"
+msgstr "No hay nada aquí"
+
+msgid "Nothing Playing"
+msgstr "Nada en reproducción"
+
+msgid "Nothing playing"
+msgstr "Nada en reproducción"
+
+msgid "Nothing to show here"
+msgstr "Nada que mostrar aquí"
+
+msgid "Now Playing"
+msgstr "En reproducción"
+
+msgid "Off"
+msgstr "Desactivado"
+
+msgid "On the dashboard create an app, choose Web API, and add the redirect URI below. Then copy its client ID here."
+msgstr "En el panel crea una aplicación, elige Web API y añade el URI de redirección de abajo. Después copia aquí su ID de cliente."
+
+msgid "Online Accounts"
+msgstr "Cuentas en línea"
+
+#, c-format
+msgid "Online Accounts is not available: %s"
+msgstr "Cuentas en línea no está disponible: %s"
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "Open Audio Files"
+msgstr "Abrir archivos de audio"
+
+msgid "Open Files"
+msgstr "Archivos abiertos"
+
+msgid "Open Files…"
+msgstr "Archivos abiertos…"
+
+msgid "Open Music"
+msgstr "Abrir Música"
+
+msgid "Open full player"
+msgstr "Abrir reproductor completo"
+
+#, c-format
+msgid "Open in %s"
+msgstr "Abrir en %s"
+
+msgid "Open in Browser"
+msgstr "Abrir en el navegador"
+
+msgid "Open it to control it from Music"
+msgstr "Ábrelo para controlarlo desde Música"
+
+msgid "Open the Spotify Developer Dashboard"
+msgstr "Abrir el panel para desarrolladores de Spotify"
+
+msgid "Opens in the browser"
+msgstr "Se abre en el navegador"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "People Listening"
+msgstr "Personas escuchando"
+
+msgid "Play"
+msgstr "Reproducir"
+
+msgid "Play / Pause"
+msgstr "Reproducir / Pausar"
+
+msgid "Play Next"
+msgstr "Reproducir a continuación"
+
+msgid "Play On"
+msgstr "Reproducir en"
+
+msgid "Play or Pause"
+msgstr "Reproducir o pausar"
+
+msgid "Play or Pause (Ctrl+Space)"
+msgstr "Reproducir o pausar (Ctrl+Espacio)"
+
+msgid "Play your music collection"
+msgstr "Reproduce tu colección de música"
+
+msgid "Playback"
+msgstr "Reproducción"
+
+#, c-format
+msgid "Playing on %s"
+msgstr "Suena en %s"
+
+msgid "Playlist"
+msgstr "Lista de reproducción"
+
+msgid "Plays on"
+msgstr "Suena en"
+
+msgid "Previous"
+msgstr "Anterior"
+
+msgid "Previous (Ctrl+Left)"
+msgstr "Anterior (Ctrl+Izquierda)"
+
+msgid "Queue"
+msgstr "Cola"
+
+msgid "Queue (Ctrl+L)"
+msgstr "Cola (Ctrl+L)"
+
+msgid "Quit"
+msgstr "Salir"
+
+msgid "Recently Added"
+msgstr "Añadidos recientemente"
+
+msgid "Redirect URI"
+msgstr "URI de redirección"
+
+msgid "Redirect URI copied"
+msgstr "URI de redirección copiado"
+
+msgid "Repeat"
+msgstr "Repetir"
+
+msgid "Repeat All"
+msgstr "Repetir todo"
+
+msgid "Repeat One"
+msgstr "Repetir una"
+
+msgid "Results"
+msgstr "Resultados"
+
+#, c-format
+msgid "Results for “%s”"
+msgstr "Resultados de «%s»"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Search"
+msgstr "Buscar"
+
+msgid "Search Spotify, browse your library and control playback on your phone, speakers or the Spotify app."
+msgstr "Busca en Spotify, explora tu biblioteca y controla la reproducción en el teléfono, los altavoces o la aplicación de Spotify."
+
+msgid "Services"
+msgstr "Servicios"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Setup Needed"
+msgstr "Hay que configurarla"
+
+msgid "Share"
+msgstr "Compartir"
+
+msgid "Share…"
+msgstr "Compartir…"
+
+msgid "Show"
+msgstr "Mostrar"
+
+#, c-format
+msgid "Show %s"
+msgstr "Mostrar %s"
+
+msgid "Show Now Playing (Ctrl+2)"
+msgstr "Mostrar En reproducción (Ctrl+2)"
+
+msgid "Show the player"
+msgstr "Mostrar el reproductor"
+
+msgid "Show the songs of a folder in the library."
+msgstr "Muestra en la biblioteca las canciones de una carpeta."
+
+msgid "Shuffle"
+msgstr "Aleatorio"
+
+msgid "Shuffle all the songs in the Music folder"
+msgstr "Reproducir en orden aleatorio todas las canciones de la carpeta Música"
+
+msgid "Sign In"
+msgstr "Iniciar sesión"
+
+msgid "Sign in to Spotify in your browser to play it in Music"
+msgstr "Inicia sesión en Spotify en el navegador para escucharlo en Música"
+
+msgid "Sign-In Needed"
+msgstr "Hay que iniciar sesión"
+
+msgid "Signed in. Loading your library…"
+msgstr "Sesión iniciada. Cargando tu biblioteca…"
+
+msgid "Skip Back 10 Seconds"
+msgstr "Retroceder 10 segundos"
+
+msgid "Skip Forward 10 Seconds"
+msgstr "Avanzar 10 segundos"
+
+msgid "Songs"
+msgstr "Canciones"
+
+msgid "Sources"
+msgstr "Fuentes"
+
+msgid "Spotify App on This Computer"
+msgstr "Aplicación de Spotify en este equipo"
+
+msgid "Spotify Is Closed"
+msgstr "Spotify está cerrado"
+
+msgid "Spotify Is Not Installed"
+msgstr "Spotify no está instalado"
+
+msgid "Spotify asks to allow library access and playback control"
+msgstr "Spotify pide permiso para acceder a la biblioteca y controlar la reproducción"
+
+msgid "Spotify plays on the selected device, not here"
+msgstr "Spotify suena en el dispositivo seleccionado, no aquí"
+
+msgid "Spotify requires a free developer app for each person"
+msgstr "Spotify exige una aplicación de desarrollador gratuita por persona"
+
+msgid "Spotify streams only to its own apps and devices. Sound comes from the device selected here."
+msgstr "Spotify solo transmite a sus aplicaciones y dispositivos. El sonido sale del dispositivo elegido aquí."
+
+msgid "Start a song in Spotify to control it here and with the media keys"
+msgstr "Reproduce una canción en Spotify para controlarla aquí y con las teclas multimedia"
+
+msgid "Stop"
+msgstr "Detener"
+
+msgid "Stop Listening Together"
+msgstr "Dejar de escuchar juntos"
+
+msgid "The file is missing"
+msgstr "Falta el archivo"
+
+msgid "This source cannot search"
+msgstr "Esta fuente no permite buscar"
+
+msgid "This source has no browsable library"
+msgstr "Esta fuente no tiene una biblioteca para explorar"
+
+msgid "Too Many Requests"
+msgstr "Demasiadas solicitudes"
+
+msgid "Try Again"
+msgstr "Reintentar"
+
+msgid "Try other words."
+msgstr "Prueba con otras palabras."
+
+msgid "Unknown Album"
+msgstr "Álbum desconocido"
+
+msgid "Unknown Artist"
+msgstr "Artista desconocido"
+
+msgid "Unknown Title"
+msgstr "Título desconocido"
+
+msgid "View"
+msgstr "Ver"
+
+msgid "Volume Down"
+msgstr "Bajar volumen"
+
+msgid "Volume Up"
+msgstr "Subir volumen"
+
+msgid "Waiting for People"
+msgstr "Esperando a otras personas"
+
+msgid "Waiting for Spotify…"
+msgstr "Esperando a Spotify…"
+
+#, c-format
+msgid "With %s"
+msgstr "Con %s"
+
+#, c-format
+msgid "With %s and %d More"
+msgstr "Con %s y %d más"
+
+msgid "Without a client ID, Music controls the Spotify app. Works with free accounts."
+msgstr "Sin ID de cliente, Música controla la aplicación de Spotify. Funciona con cuentas gratuitas."
+
+msgid "librespot is not installed"
+msgstr "librespot no está instalado"
