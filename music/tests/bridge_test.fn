@@ -26,13 +26,6 @@ fn rootXml() String {
     "<node><interface name='org.mpris.MediaPlayer2'><method name='Raise'/><property name='Identity' type='s' access='read'/></interface></node>"
 }
 
-fn propertiesXml() String {
-    "<node><interface name='org.freedesktop.DBus.Properties'>" +
-        "<method name='Get'><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='v' direction='out'/></method>" +
-        "<method name='GetAll'><arg type='s' direction='in'/><arg type='a{sv}' direction='out'/></method>" +
-        "</interface></node>"
-}
-
 fn songFacts() sinty.Variant {
     var facts = sinty.NewVariantBuilder("a{sv}")
     facts.AddEntry("mpris:trackid", sinty.VariantObjectPath("/com/spotify/track/abc"))
@@ -57,7 +50,7 @@ fn playerFacts() sinty.Variant {
 
 fn answerProperties(call sinty.Invocation, parameters sinty.Variant) void {
     if call.Method == "GetAll" {
-        call.Return(sinty.VariantTuple1(playerFacts()))
+        call.ReturnPropertiesAll(playerFacts())
         return
     }
     const value = playerFacts().Lookup(parameters.At(1).Text()) else {
@@ -68,6 +61,10 @@ fn answerProperties(call sinty.Invocation, parameters sinty.Variant) void {
 }
 
 fn answerPlayer(call sinty.Invocation, parameters sinty.Variant) void {
+    if call.Method == "Get" || call.Method == "GetAll" {
+        answerProperties(call, parameters)
+        return
+    }
     if call.Method == "PlayPause" { spotify.Edit(fn(&state fakeSpotify) void { state.toggles += 1 }) }
     if call.Method == "Next" { spotify.Edit(fn(&state fakeSpotify) void { state.nexts += 1 }) }
     if call.Method == "SetPosition" {
@@ -84,10 +81,14 @@ test "the bridge follows and controls the Spotify app" {
         return
     }
     const path = "/org/mpris/MediaPlayer2"
-    const properties = bus.Export(path, propertiesXml(), "org.freedesktop.DBus.Properties", answerProperties)
     const player = bus.Export(path, playerXml(), "org.mpris.MediaPlayer2.Player", answerPlayer)
     const root = bus.Export(path, rootXml(), "org.mpris.MediaPlayer2", fn(call sinty.Invocation, _parameters sinty.Variant) void {
-        spotify.Edit(fn(&state fakeSpotify) void { state.raised += 1 })
+        if call.Method == "GetAll" {
+            var none = sinty.NewVariantBuilder("a{sv}")
+            call.ReturnPropertiesAll(none.End())
+            return
+        }
+        if call.Method == "Raise" { spotify.Edit(fn(&state fakeSpotify) void { state.raised += 1 }) }
         call.ReturnEmpty()
     })
     const bridge = NewSpotifyBridge()
@@ -114,7 +115,6 @@ test "the bridge follows and controls the Spotify app" {
     sinty.UnownBusName(owner)
     expect(waitUntil(3000, fn() bool capture(bridge) { !bridge.Running() }))
     expect(bridge.Title() == "")
-    discard properties
     discard player
     discard root
 }

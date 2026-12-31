@@ -122,8 +122,12 @@ fn makeSong(root String, artist String, album String, title String) void {
     }
     const bus = chain.Bus() else { return }
     discard chain.SetState(.Playing)
-    const outcome = bus.PopOutcome(10 * media.MediaSecond())
-    expect(outcome.IsSome())
+    var ending = ""
+    while ending != "eos" {
+        const message = bus.PopOutcome(10 * media.MediaSecond()) else { panic("the song is not written") }
+        ending = message.Name()
+        if ending == "error" { panic("the song is not written") }
+    }
     discard chain.SetState(.Null)
 }
 
